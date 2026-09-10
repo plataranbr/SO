@@ -351,46 +351,91 @@ function grupCloud(art, section){
 }
 
 /* --- (a) TXT fixed-width --- */
-/* Baris item dibaca dari KANAN: 6 angka (Qty, Value, Content, [D-Unit teks], Content, Act P-Price, Avrg).
-   D-Unit dan Unit bisa KOSONG di sebagian item — karena itu keduanya dibuat opsional. */
-var RE_TAIL  = /\s+([\d,\-]+\.\d{2})\s+([\d,\-]+\.\d{2})\s+([\d,\-]+\.\d{2})\s+(?:\S+\s+)?([\d,\-]+\.\d{2})\s+([\d,\-]+\.\d{2})\s+([\d,\-]+\.\d{2})\s*$/;
-var RE_HEAD  = /^(\d{7})\s+(.*)$/;
-var RE_STORE = /^\s{6,}(\d{2})\s+(\S.*?)\s*$/;
-var RE_SECT  = /^\s{6,}([A-Za-z][^0-9]*?)\s{2,}[\d,\.\-]*\s*$/;
+/* Posisi kolom dibaca dari BARIS HEADER pada berkas itu sendiri, bukan ditebak
+   dari pola angka. Susunan kolom berbeda antar unit — sebagian berkas memuat
+   kolom tambahan (Act Last P-P, P-Price, Min Onhand, Must OrderQty) — sehingga
+   penentuan berdasarkan urutan angka dari kanan dapat menggeser seluruh isian.
+   Header berulang pada tiap halaman; peta terakhir yang terbaca dipakai untuk
+   baris-baris sesudahnya. */
+var RE_HDRLINE = /^Article\s+Description/i;
+var RE_HEAD    = /^(\d{6,8})\s/;
+var RE_STORE   = /^\s{6,}(\d{2})\s+(\S.*?)\s*$/;
+var RE_SECT    = /^\s{6,}([A-Za-z][^0-9]*?)\s{2,}[\d,\.\-]*\s*$/;
 
-function parseItemLine(ln){
+function petaKolom(hdr){
+  function cari(nama){ var i=hdr.indexOf(nama); return i<0?null:{a:i, b:i+nama.length}; }
+  var desc=cari('Description'), unit=cari('Unit'), qty=cari('Actual Qty'), val=cari('Actual Value');
+  if(!desc || !unit || !qty) return null;
+  /* Harga satuan persediaan: Avrg Price menghasilkan Actual Value pada semua
+     format yang ditemui. Nama lain dipakai hanya sebagai cadangan. */
+  /* Harga satuan persediaan: Avrg Price menghasilkan Actual Value pada semua
+     format yang ditemui. Bila kosong (umumnya item bersaldo nol), dipakai harga
+     pembelian sebagai cadangan agar nilai item tidak menjadi nol. */
+  var hrg  = cari('Avrg Price') || cari('Average Price');
+  var hrg2 = cari('Act P-Price') || cari('P-Price') || cari('Act Last P-P');
+  return {desc:desc, unit:unit, qty:qty, val:val, hrg:hrg||hrg2, hrg2:hrg2};
+}
+/* Kolom angka ditulis rata kanan, sehingga potongan diambil agak melebar
+   lalu diambil angka terakhir yang ditemukan. */
+function angkaKolom(ln, k){
+  if(!k) return 0;
+  var t = ln.substring(Math.max(0,k.a-6), Math.min(ln.length, k.b+3));
+  var m = t.match(/-?[\d,]+\.\d{2}/g);
+  return m ? num(m[m.length-1]) : 0;
+}
+function parseItemLine(ln, peta){
   var h = RE_HEAD.exec(ln); if(!h) return null;
-  var t = RE_TAIL.exec(ln);  if(!t) return null;
-  var head = ln.substring(0, ln.length - t[0].length);   // "1101034 Daging Kambing        KG"
-  var rest = head.replace(RE_HEAD, '$2').trim();
-  var parts = rest.split(/\s{2,}/);                       // desc dan unit dipisah >=2 spasi
+  if(!peta) return parseItemLineTail(ln);
+  var desc = ln.substring(peta.desc.a, peta.unit.a).trim();
+  if(desc.indexOf(h[1])===0) desc = desc.substring(h[1].length).trim();
+  if(!desc) return parseItemLineTail(ln);
+  var uom = ln.substring(Math.max(0,peta.unit.a-2), Math.min(ln.length, peta.unit.b+3)).trim();
+  if(/^[\d.,]+$/.test(uom)) uom='';        /* sebagian item memang tanpa satuan */
+  var hrg = angkaKolom(ln, peta.hrg);
+  if(!hrg) hrg = angkaKolom(ln, peta.hrg2);
+  return {art:h[1], desc:desc.replace(/\s{2,}/g,' '), uom:uom,
+          qtySys:angkaKolom(ln, peta.qty), price:hrg};
+}
+/* Cadangan bila baris header tidak ditemukan: menghitung enam angka terakhir. */
+var RE_TAIL = /\s+([\d,\-]+\.\d{2})\s+([\d,\-]+\.\d{2})\s+([\d,\-]+\.\d{2})\s+(?:\S+\s+)?([\d,\-]+\.\d{2})\s+([\d,\-]+\.\d{2})\s+([\d,\-]+\.\d{2})\s*$/;
+function parseItemLineTail(ln){
+  var h = RE_HEAD.exec(ln); if(!h) return null;
+  var t = RE_TAIL.exec(ln); if(!t) return null;
+  var head = ln.substring(0, ln.length - t[0].length);
+  var rest = head.replace(/^\d{6,8}\s+/, '').trim();
+  var parts = rest.split(/\s{2,}/);
   var uom = parts.length>1 ? parts[parts.length-1].trim() : '';
   var desc = parts.length>1 ? parts.slice(0,-1).join(' ').trim() : rest;
-  return {art:h[1], desc:desc, uom:uom, qtySys:num(t[1]), price:num(t[5])};
+  return {art:h[1], desc:desc, uom:uom, qtySys:num(t[1]), price:num(t[6])};
 }
 
 function parseTxt(text){
-  var lines = text.split(/\r?\n/), out=[], buf=[], store='(tanpa store)';
+  var lines = text.split(/\r?\n/), out=[], buf=[], store='(tanpa store)', peta=null;
   for(var i=0;i<lines.length;i++){
     var ln = lines[i].replace(/\s+$/,'');
     if(!ln.trim()) continue;
-    var m = parseItemLine(ln);
+    if(RE_HDRLINE.test(ln)){ peta = petaKolom(ln) || peta; continue; }
+    var m = parseItemLine(ln, peta);
     if(m){ m.store = store; buf.push(m); continue; }
-    /* Baris item yang tercetak terpotong di file VHP (hanya ArtNo + nama, tanpa angka).
-       Tetap dimasukkan agar item tidak hilang dari daftar hitung; ditandai partial. */
-    var pp = /^(\d{7})\s+(\S.*?)\s*$/.exec(ln);
+    /* Baris item yang tercetak terpotong pada berkas VHP (hanya nomor artikel
+       dan nama, tanpa angka). Tetap dimasukkan agar item tidak hilang. */
+    var pp = /^(\d{6,8})\s+(\S.*?)\s*$/.exec(ln);
     if(pp && !/\d\.\d{2}/.test(ln)){
       buf.push({art:pp[1], desc:pp[2].trim(), uom:'', qtySys:0, price:0, store:store, partial:true});
       continue;
     }
-    var s = RE_STORE.exec(ln);
-    if(s){ flush(''); store = s[1]+' '+s[2].trim(); continue; }
-    var c = RE_SECT.exec(ln);
-    if(c){ flush(c[1].trim()); continue; }
+    var st = RE_STORE.exec(ln);
+    if(st){ flush(''); store = st[1]+' '+st[2].trim(); continue; }
+    var sc = RE_SECT.exec(ln);
+    if(sc){ flush(sc[1].trim()); continue; }
   }
   flush('');
   function flush(sec){
-    for(var k=0;k<buf.length;k++){ buf[k].section = sec || 'Other'; buf[k].grup = grupLegacy(buf[k].art, buf[k].section); out.push(buf[k]); }
+    for(var k=0;k<buf.length;k++){
+      buf[k].section = sec || 'Other';
+      buf[k].grup = grupLegacy(buf[k].art, buf[k].section);
+      out.push(buf[k]);
+    }
     buf=[];
   }
   return out;
