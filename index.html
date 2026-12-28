@@ -33,6 +33,10 @@ button{font-size:16px;font-weight:600;border:0;border-radius:8px;padding:14px 16
 .err{background:#fdecec;border-left:4px solid #c0392b;padding:10px;border-radius:6px;font-size:13px}
 .ok{background:#e8f6ee;border-left:4px solid #0d8f4f;padding:10px;border-radius:6px;font-size:13px}
 .hide{display:none!important}
+#galat{position:sticky;top:0;z-index:60;background:#b3401a;color:#fff;padding:10px 12px;font-size:14px;line-height:1.4}
+.log{font-size:12px;color:#4a5769;margin-top:4px;line-height:1.9}
+.log a,.total a{font-size:12px;color:#b3401a}
+.log s{color:#9aa4b2}
 /* daftar item */
 .item{background:#fff;border-radius:8px;padding:8px 10px;margin-bottom:6px;box-shadow:0 1px 2px rgba(0,0,0,.07)}
 .item.done{border-left:4px solid #0d8f4f}
@@ -83,6 +87,8 @@ th{background:#eef2f7}
   <div class="sub" id="hdrSub">Departemen Cost Control</div>
 </header>
 
+<div id="galat" class="hide"></div>
+
 <div class="wrap">
 
 <!-- ============ LAYAR 0 : PERINGATAN & MENU AWAL ============ -->
@@ -107,6 +113,7 @@ th{background:#eef2f7}
     <div class="note">Digunakan pada saat penyiapan data bulanan, bukan pada saat perhitungan berlangsung di store.</div>
     <button class="btn btn2" onclick="go('scImport')">Impor Daftar Item dari Berkas SOH</button>
     <button class="btn btn2" onclick="exportMasterJson()">Buat Berkas Daftar Item untuk Diunggah ke Server</button>
+    <button class="btn btn2" onclick="exportQtyJson()">Buat Berkas Qty Sistem (simpan sendiri, jangan diunggah)</button>
     <button class="btn btn2" onclick="go('scFetch')">Perbarui Daftar Item dari Server</button>
     <button class="btn btn2" onclick="go('scBackup')">Cadangkan, Pulihkan, dan Gabungkan Data</button>
     <button class="btn btn2" onclick="exportSelf()">Buat Salinan Mandiri (cadangan tanpa jaringan)</button>
@@ -123,7 +130,8 @@ th{background:#eef2f7}
     <h2>Impor Daftar Item dari Berkas SOH</h2>
     <div class="note">Dikerjakan oleh <b>Cost Control</b>, satu kali sebelum perhitungan dimulai.
       Format yang didukung: <b>.txt</b> untuk VHP desktop dan <b>.csv</b> untuk VHP cloud (TSBK, TPI, TSD).
-      Berkas diproses sepenuhnya di perangkat ini dan tidak dikirimkan ke pihak mana pun.</div>
+      Berkas diproses sepenuhnya di perangkat ini dan tidak dikirimkan ke pihak mana pun.
+      Qty sistem dan harga hanya tersimpan di perangkat ini, tidak ikut ke daftar item petugas.</div>
 
     <label>Unit</label>
     <select id="impUnit"></select>
@@ -138,6 +146,14 @@ th{background:#eef2f7}
     <button class="btn" onclick="doImport()">Proses dan Simpan Daftar Item</button>
     <div id="impResult" style="margin-top:12px"></div>
     <button class="btn btn2" onclick="go('scHome')">Kembali</button>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Muat Berkas Qty Sistem</h3>
+    <div class="note">Hanya diperlukan bila berkas SOH diproses di perangkat Cost Control yang lain.
+      Pilih berkas <b>QTY_&lt;UNIT&gt;_&lt;PERIODE&gt;.json</b>; selisih pada laporan kemudian dihitung di perangkat ini.</div>
+    <input type="file" id="qtyFile" accept=".json,application/json" style="margin-top:8px">
+    <button class="btn btn2" onclick="muatQty()">Muat Qty Sistem</button>
+    <div id="qtyResult" style="margin-top:10px"></div>
   </div>
 </div>
 
@@ -160,16 +176,20 @@ th{background:#eef2f7}
 <div id="scPick" class="hide">
   <div class="card">
     <h2>Pemilihan Unit dan Store</h2>
-    <div class="note">Setiap petugas menangani satu store. Pembagian ini mencegah item terhitung ganda
-      dan memungkinkan hasil gabungan dirinci kembali per store.</div>
+    <div class="note">Sebaiknya setiap petugas menangani satu store. Bila satu store dihitung beberapa orang,
+      item yang dihitung lebih dari satu orang akan ditandai pada saat hasil digabungkan.</div>
     <label>Unit</label>
     <select id="pickUnit" onchange="fillStores()"></select>
+    <div id="pickPeriodBox" class="hide">
+      <label>Periode</label>
+      <select id="pickPeriod" onchange="isiStore()"></select>
+    </div>
     <label>Store atau Area</label>
     <select id="pickStore"></select>
     <div id="pickInfo" style="margin-top:8px"></div>
-    <label>Nama Petugas (opsional, tercantum pada laporan)</label>
+    <label>Nama Petugas (wajib, tercantum pada setiap hitungan)</label>
     <input type="text" id="pickUser" placeholder="Nama pelaksana">
-    <button class="btn btn-ok" onclick="startSession()">Mulai Perhitungan</button>
+    <button class="btn btn-ok" id="btnMulai" onclick="startSession()">Mulai Perhitungan</button>
     <button class="btn btn2" onclick="go('scHome')">Kembali</button>
   </div>
 </div>
@@ -208,27 +228,26 @@ th{background:#eef2f7}
   </div>
   <div class="card">
     <h2>Usulan Item untuk Bukti Foto</h2>
-    <div class="note">Disusun dari data yang telah Anda masukkan, dengan prioritas pada <b>selisih terbesar terhadap catatan sistem</b>,
-      kemudian <b>nilai rupiah tertinggi</b>. Pengambilan foto atas item lain tetap dapat dilakukan sewaktu-waktu.</div>
+    <div class="note">Disusun dari data yang telah Anda masukkan. Dasar usulan tercantum pada setiap item. Pengambilan foto atas item lain tetap dapat dilakukan sewaktu-waktu.</div>
     <div id="recBox" style="margin-top:10px"></div>
   </div>
   <div class="card">
     <h2>Penerbitan Laporan</h2>
     <div id="priceWarn"></div>
     <div class="note">Cantumkan nama, kemudian bubuhkan tanda tangan pada layar apabila diperlukan.
-      Tanda tangan akan tercetak pada laporan PDF.</div>
+      Tanda tangan tercetak pada laporan PDF beserta waktunya, dan <b>gugur otomatis</b> bila angka atau nama diubah sesudahnya.</div>
     <div id="sigWarn"></div>
 
     <label>Petugas</label>
-    <input type="text" id="sgPetugas" placeholder="Nama pelaksana perhitungan">
+    <input type="text" id="sgPetugas" placeholder="Nama pelaksana perhitungan" onchange="namaUbah('Petugas')">
     <div class="sigbox" id="pvPetugas" onclick="openSig('Petugas')">Ketuk untuk membubuhkan tanda tangan</div>
 
     <label>User</label>
-    <input type="text" id="sgUser" placeholder="Nama penanggung jawab store">
+    <input type="text" id="sgUser" placeholder="Nama penanggung jawab store" onchange="namaUbah('User')">
     <div class="sigbox" id="pvUser" onclick="openSig('User')">Ketuk untuk membubuhkan tanda tangan</div>
 
     <label>Cost Control</label>
-    <input type="text" id="sgCC" placeholder="Nama pemeriksa">
+    <input type="text" id="sgCC" placeholder="Nama pemeriksa" onchange="namaUbah('CC')">
     <div class="sigbox" id="pvCC" onclick="openSig('CC')">Ketuk untuk membubuhkan tanda tangan</div>
     <button class="btn" onclick="previewPdf()">Buka Laporan PDF</button>
     <div id="pdfPrev"></div>
@@ -248,9 +267,9 @@ th{background:#eef2f7}
     <button class="btn" onclick="exportAllJson()">Cadangkan Seluruh Data (.json)</button>
     <label>Pulihkan atau Gabungkan dari Berkas .json</label>
     <input type="file" id="resFile" accept=".json,application/json">
-    <div class="note" style="margin-top:6px">Jumlah dari berkas yang digabungkan akan <b>ditambahkan</b> apabila
-      nomor artikel dan store sama, sehingga hasil perhitungan antar petugas tidak saling menimpa.</div>
-    <button class="btn btn2" onclick="doRestore()">Proses Berkas</button>
+    <div class="note" style="margin-top:6px">Isi berkas diperiksa dan ditampilkan lebih dahulu, baru digabungkan setelah Anda setuju.
+      Hitungan yang sudah pernah masuk <b>tidak dijumlahkan lagi</b>, walaupun berkas yang sama diproses berulang kali.</div>
+    <button class="btn btn2" onclick="doRestore()">Periksa Berkas</button>
     <div id="resResult" style="margin-top:10px"></div>
     <button class="btn btn2" onclick="go('scHome')">Kembali</button>
   </div>
@@ -514,25 +533,144 @@ function dbOpen(){
   });
 }
 function tx(store, mode){ return DB.transaction(store, mode).objectStore(store); }
-function put(store, val){ return new Promise(function(res,rej){ var r=tx(store,'readwrite').put(val); r.onsuccess=function(){res()}; r.onerror=function(){rej(r.error)}; }); }
+/* Dianggap berhasil hanya bila transaksi benar-benar selesai ditulis ke perangkat.
+   Memori penuh baru ketahuan pada tahap ini, bukan pada saat permintaan dikirim. */
+function tulis(stores, kerja){ return new Promise(function(res,rej){
+  var t=DB.transaction(stores,'readwrite');
+  t.oncomplete=function(){ res(); };
+  t.onabort=t.onerror=function(){ rej(t.error||new Error('perangkat menolak penyimpanan')); };
+  kerja(t);
+}); }
+function put(store, val){ return tulis(store, function(t){ t.objectStore(store).put(val); }); }
 function get(store, key){ return new Promise(function(res,rej){ var r=tx(store,'readonly').get(key); r.onsuccess=function(){res(r.result)}; r.onerror=function(){rej(r.error)}; }); }
-function del(store, key){ return new Promise(function(res,rej){ var r=tx(store,'readwrite').delete(key); r.onsuccess=function(){res()}; r.onerror=function(){rej(r.error)}; }); }
+function del(store, key){ return tulis(store, function(t){ t.objectStore(store).delete(key); }); }
 function all(store){ return new Promise(function(res,rej){ var out=[], r=tx(store,'readonly').openCursor();
   r.onsuccess=function(e){ var c=e.target.result; if(c){ out.push(c.value); c.continue(); } else res(out); }; r.onerror=function(){rej(r.error)}; }); }
+/* seluruh catatan pada tabel meta yang kuncinya berawalan tertentu */
+function metaAwalan(p){ return new Promise(function(res,rej){ var out=[], r=tx('meta','readonly').openCursor(IDBKeyRange.bound(p, p+'\uffff'));
+  r.onsuccess=function(e){ var c=e.target.result; if(c){ out.push(c.value); c.continue(); } else res(out); }; r.onerror=function(){rej(r.error)}; }); }
+
+/* Peringatan gagal simpan: tetap terlihat di atas layar sampai ditutup. */
+function galat(pesan){
+  var g=document.getElementById('galat');
+  g.innerHTML='<b>'+esc(pesan)+'</b><br>Jangan menutup aplikasi. Kosongkan ruang di HP, lalu masukkan kembali angkanya. '+
+    '<button class="btn2 btn-sm" onclick="document.getElementById(\'galat\').classList.add(\'hide\')">Tutup</button>';
+  g.classList.remove('hide');
+  alert(pesan);
+}
+
+/* =====================================================================
+   BLOK 4B : DAFTAR ITEM DAN QTY SISTEM DISIMPAN TERPISAH
+   item|UNIT|PERIODE : daftar item TANPA angka stok, hanya penanda ada saldo (ada = 1/0).
+   qty|UNIT|PERIODE  : qty sistem dan harga. Hanya ada di perangkat Cost Control,
+                       yaitu yang memproses berkas SOH atau memuat berkas QTY_*.json.
+   Kunci memuat periode, sehingga daftar item bulan baru tidak menggeser hitungan
+   bulan yang sedang berjalan.
+   ===================================================================== */
+function kItem(u,p){ return 'item|'+u+'|'+p; }
+function kQty(u,p){ return 'qty|'+u+'|'+p; }
+function pisahMaster(m, dariSOH){
+  var q={}, adaHarga=false;
+  var items=(m.items||[]).map(function(it){
+    q[it.store+'|'+it.art]=[it.qtySys||0, it.price||0];
+    if(it.price>0) adaHarga=true;
+    return {art:it.art, desc:it.desc, uom:it.uom, store:it.store, section:it.section, grup:it.grup,
+            partial:it.partial, ada: it.ada!==undefined ? it.ada : (it.qtySys>0?1:0)};
+  });
+  return { item:{key:kItem(m.unit,m.period), unit:m.unit, period:m.period, tag:m.tag||'',
+                 importedAt:m.importedAt||new Date().toISOString(), items:items},
+           /* harga hanya ada pada data hasil impor SOH, tidak pernah pada data dari server */
+           qty: (dariSOH||adaHarga) ? {key:kQty(m.unit,m.period), unit:m.unit, period:m.period,
+                 at:new Date().toISOString(), q:q} : null };
+}
+function simpanMaster(m, dariSOH){
+  var x=pisahMaster(m, dariSOH);
+  return tulis('meta', function(t){
+    t.objectStore('meta').put(x.item); if(x.qty) t.objectStore('meta').put(x.qty);
+  }).then(function(){ return rapikanMaster(m.unit); }).then(function(){ return x.item; });
+}
+function semuaItem(){ return metaAwalan('item|'); }
+function itemUnit(u){ return metaAwalan('item|'+u+'|').then(function(a){
+  return a.sort(function(x,y){ return x.period<y.period?1:-1; }); }); }        /* periode terbaru di depan */
+/* Daftar item periode lama dibuang hanya bila tidak ada hitungan maupun qty sistemnya. */
+function rapikanMaster(u){
+  return Promise.all([itemUnit(u), all('counts'), metaAwalan('qty|'+u+'|')]).then(function(r){
+    var pakai={}; r[1].forEach(function(c){ if(c.unit===u) pakai[c.period]=1; });
+    r[2].forEach(function(q){ pakai[q.period]=1; });
+    return Promise.all(r[0].slice(1).filter(function(m){ return !pakai[m.period]; })
+      .map(function(m){ return del('meta', m.key); }));
+  });
+}
+/* Perangkat yang sudah memakai versi lama: pindahkan daftar itemnya sekali saja. */
+function pindahMasterLama(){
+  return all('master').then(function(ms){
+    return ms.reduce(function(p,m){ return p.then(function(){ return get('meta', kItem(m.unit,m.period)); })
+      .then(function(ada){ return ada ? null : simpanMaster(m); })
+      .then(function(){ return del('master', m.unit); }); }, Promise.resolve());
+  });
+}
+
+/* =====================================================================
+   BLOK 4C : CATATAN HITUNG
+   Setiap angka yang dimasukkan menjadi satu entri dengan nomor unik:
+     {id, v:angka, at:waktu, by:petugas, x:{at,by} bila dibatalkan}
+   qty = jumlah entri yang tidak dibatalkan. Karena entri bernomor unik, berkas yang
+   sama dapat digabungkan berkali-kali tanpa membuat angka berlipat, dan koreksi
+   selalu meninggalkan jejak.
+   ===================================================================== */
+function idBaru(){ return Date.now().toString(36)+Math.random().toString(36).substr(2,8); }
+function bulat(n){ return Math.round(n*10000)/10000; }
+function aktif(c){ return (c.log||[]).filter(function(e){ return !e.x; }); }
+function hitungUlang(c){
+  var a=aktif(c), q=0; a.forEach(function(e){ q+=e.v; if(!c.at||e.at>c.at) c.at=e.at; });
+  c.qty=bulat(q); c.n=a.length; return c;
+}
+/* Catatan dari versi lama belum memiliki entri; dijadikan satu entri dengan nomor tetap. */
+function lengkapi(c){
+  if(c.log) return c;
+  c.log = c.n>0 ? [{id:'L|'+(c.at||'')+'|'+c.qty+'|'+(c.user||''), v:c.qty, at:c.at||'', by:c.user||'', lama:1}] : [];
+  return c;
+}
+function salin(o){ return JSON.parse(JSON.stringify(o)); }
+/* Menggabungkan dua catatan item yang sama berdasarkan nomor entri. */
+function gabungCatatan(a, b, gabungNote){
+  if(!a) return hitungUlang(lengkapi(salin(b)));
+  var o=lengkapi(salin(a)), n=lengkapi(salin(b)), ada={};
+  o.log.forEach(function(e){ ada[e.id]=e; });
+  n.log.forEach(function(e){ if(ada[e.id]){ if(e.x && !ada[e.id].x) ada[e.id].x=e.x; } else o.log.push(e); });
+  o.log.sort(function(x,y){ return x.at<y.at?-1:(x.at>y.at?1:0); });
+  if(gabungNote){
+    if(n.note && !o.note) o.note=n.note;
+    else if(n.note && o.note.indexOf(n.note)<0) o.note=o.note+' | '+n.note;
+  } else if((n.noteAt||'')>=(o.noteAt||'')){ o.note=n.note; o.noteAt=n.noteAt; }   /* keterangan terbaru yang dipakai */
+  o.desc=n.desc||o.desc; o.uom=n.uom||o.uom;
+  return hitungUlang(o);
+}
+/* Membaca lalu menulis dalam satu transaksi, sehingga dua tab atau jendela yang
+   terbuka bersamaan tidak saling menimpa. */
+function simpanCatatan(c){
+  var hasil;
+  return tulis('counts', function(t){
+    var st=t.objectStore('counts'), r=st.get(c.key);
+    r.onsuccess=function(){ hasil=gabungCatatan(r.result, c); st.put(hasil); };
+  }).then(function(){ return hasil; });
+}
+function terhitung(art){ var c=S.counts[art]; return !!(c && c.n>0); }
 
 /* =====================================================================
    BLOK 5 : STATE APLIKASI
    ===================================================================== */
 var S = { unit:null, store:null, user:'', period:'', master:[], items:[], counts:{}, photos:{},
-          grup:'ALL', sec:'ALL', mode:0, limit:60, cross:true, serverUnits:null, allItems:[], metaCross:{}, crossList:[] };
+          grup:'ALL', sec:'ALL', mode:0, limit:60, cross:true, serverUnits:null, qty:null, metaCross:{}, crossList:[] };
 
 function go(id){
+  if(S.unit) simpanKetikan();
   ['scHome','scImport','scFetch','scPick','scMain','scDone','scBackup'].forEach(function(x){
     document.getElementById(x).classList.add('hide'); });
   document.getElementById(id).classList.remove('hide');
   window.scrollTo(0,0);
   if(id==='scHome') refreshHome();
-  if(id==='scFetch') document.getElementById('fetchUnit').innerHTML = UNITS.map(function(u){ return '<option>'+u+'</option>'; }).join('');
+  if(id==='scFetch') document.getElementById('fetchUnit').innerHTML = UNITS.map(function(u){ return '<option value="'+u.k+'">'+labelUnit(u.k)+'</option>'; }).join('');
   if(id==='scBackup') refreshStorage();
 }
 
@@ -630,7 +768,7 @@ function doImport(){
       'Pastikan file adalah Stock Onhand List dari VHP (.txt desktop atau .csv cloud).</div>'; return; }
     var byGrup={}, byStore={}, nPartial=0;
     items.forEach(function(i){ byGrup[i.grup]=(byGrup[i.grup]||0)+1; byStore[i.store]=(byStore[i.store]||0)+1; if(i.partial) nPartial++; });
-    put('master', {unit:unit, period:period, importedAt:new Date().toISOString(), items:items}).then(function(){
+    simpanMaster({unit:unit, period:period, items:items}, true).then(function(){
       var h='<div class="ok"><b>Berhasil.</b> '+items.length+' baris item tersimpan untuk <b>'+unit+'</b> periode '+period+'.</div>';
       h+='<h3>Per kategori</h3><table><tr><th>Kategori</th><th>Item</th></tr>';
       Object.keys(byGrup).sort().forEach(function(k){ h+='<tr><td>'+k+'</td><td>'+byGrup[k]+'</td></tr>'; });
@@ -639,8 +777,10 @@ function doImport(){
       h+='</table>';
       if(nPartial) h+='<div class="warn" style="margin-top:10px"><b>'+nPartial+' item tercetak terpotong di file VHP</b> '+
         '(hanya ArtNo + nama, tanpa harga). Item tetap bisa dihitung, tetapi Harga = 0 sehingga nilainya harus dilengkapi manual di Excel.</div>';
+      h+='<div class="note" style="margin-top:10px">Langkah berikutnya: <b>Buat Berkas Daftar Item</b> untuk diunggah ke folder <b>master/</b>. '+
+        'Qty sistem tetap di perangkat ini dan dipakai untuk menghitung selisih.</div>';
       box.innerHTML=h;
-    });
+    }).catch(function(e){ box.innerHTML='<div class="err">Daftar item gagal disimpan: '+esc(e.message||e)+'</div>'; });
   };
   rd.readAsText(f, 'ISO-8859-1');
 }
@@ -655,32 +795,31 @@ function refreshLastSession(){
   var box=document.getElementById('lastSesBox'); if(!box) return;
   get('meta','lastSession').then(function(ls){
     if(!ls){ box.innerHTML=''; return; }
-    return get('master', ls.unit).then(function(m){
+    return get('meta', kItem(ls.unit, ls.period)).then(function(m){
       if(!m){ box.innerHTML=''; return; }
       box.innerHTML =
         '<button class="btn btn-ok" style="background:#0b6bcb" onclick="resumeLast()">'+
-        'Lanjutkan: '+ls.unit+' / '+ls.store+'</button>'+
+        'Lanjutkan: '+esc(ls.unit)+' / '+esc(ls.store)+' / '+periodLabel(ls.period)+'</button>'+
         '<div class="note" style="text-align:center;margin-top:4px">Sesi terakhir Anda, seluruh data perhitungan tersimpan</div>';
       document.getElementById('btnStart').textContent = 'Mulai Sesi Lain (pilih unit dan store)';
     });
   });
 }
+/* Sesi dilanjutkan dengan periode yang sama seperti saat dimulai, walaupun daftar
+   item bulan baru sudah terunduh. */
 function resumeLast(){
   get('meta','lastSession').then(function(ls){
     if(!ls) return openPick();
-    return get('master', ls.unit).then(function(m){
-      if(!m){ alert('Master unit '+ls.unit+' tidak ada lagi di alat ini.'); return openPick(); }
-      /* isi pilihan lalu jalankan sesi seperti biasa */
-      document.getElementById('pickUnit').innerHTML = '<option value="'+ls.unit+'">'+labelUnit(ls.unit)+'</option>';
-      document.getElementById('pickStore').innerHTML = '<option>'+ls.store+'</option>';
-      document.getElementById('pickUser').value = ls.user||'';
-      startSession();
+    return get('meta', kItem(ls.unit, ls.period)).then(function(m){
+      if(!m){ alert('Daftar item '+ls.unit+' periode '+periodLabel(ls.period)+' tidak ada lagi di perangkat ini.'); return openPick(); }
+      if(!ls.user){ alert('Nama petugas belum diisi. Pilih unit dan store, lalu isi nama petugas. Hitungan sebelumnya tetap tersimpan.'); return openPick(); }
+      return bukaSesi(ls.unit, ls.period, ls.store, ls.user);
     });
   });
 }
 function refreshHome(){
   refreshLastSession();
-  all('master').then(function(ms){
+  semuaItem().then(function(ms){
     var box=document.getElementById('masterList');
     if(!ms.length){
       box.innerHTML='<div class="warn">Belum terdapat daftar item pada perangkat ini. Pilih <b>Mulai Perhitungan</b> '+
@@ -716,11 +855,13 @@ function unitTersediaDiServer(){
 }
 function openPick(){
   var sel=document.getElementById('pickUnit');
-  sel.innerHTML='<option>memeriksa server…</option>';
+  sel.innerHTML='<option value="">memeriksa server…</option>';
+  siapMulai(false);
+  document.getElementById('pickPeriodBox').classList.add('hide');
   document.getElementById('pickStore').innerHTML='';
   document.getElementById('pickInfo').innerHTML='';
   go('scPick');
-  Promise.all([unitTersediaDiServer(), all('master')]).then(function(r){
+  Promise.all([unitTersediaDiServer(), semuaItem()]).then(function(r){
     S.serverUnits={}; r[0].forEach(function(x){ S.serverUnits[x.unit]=x.tag; });
     var lokal={}; r[1].forEach(function(m){ lokal[m.unit]=m; });
     var daftar=Object.keys(S.serverUnits);
@@ -739,61 +880,96 @@ function openPick(){
     fillStores();
   });
 }
-/* Pastikan master unit tersedia: unduh bila belum ada, atau bila server lebih baru. */
+/* Pastikan master unit tersedia: unduh bila belum ada, atau bila server lebih baru.
+   Daftar item bulan baru disimpan berdampingan dengan bulan sebelumnya. */
 function pastikanMaster(unit){
   var info=document.getElementById('pickInfo');
-  return get('master', unit).then(function(m){
-    var tagServer = S.serverUnits ? S.serverUnits[unit] : undefined;
-    if(m && (tagServer===undefined || !tagServer || m.tag===tagServer)) return m;
-    if(m && tagServer && m.tag!==tagServer){
+  return itemUnit(unit).then(function(ms){
+    var m=ms[0], tagServer = S.serverUnits ? S.serverUnits[unit] : undefined;
+    if(m && (!tagServer || ms.some(function(x){ return x.tag===tagServer; }))) return m;
+    if(m){
       if(!confirm('Cost Control sudah mengunggah daftar item '+unit+' versi lebih baru.\n\n'+
-                  'Perbarui sekarang? (perlu sinyal)')) return m;
+                  'Perbarui sekarang? (perlu sinyal)\nHitungan yang sudah ada tidak berubah dan tetap dapat dilanjutkan.')) return m;
     }
     info.innerHTML='<div class="note">Mengunduh daftar item '+unit+'…</div>';
-    return fetch('master/'+unit+'.json?t='+Date.now()).then(function(r){
-      if(!r.ok) throw new Error('HTTP '+r.status);
-      return r.json();
-    }).then(function(o){
-      var baru=unpackMaster(o); baru.tag = tagServer||'';
-      return put('master', baru).then(function(){
-        info.innerHTML='<div class="ok">Daftar item '+unit+' periode <b>'+periodLabel(baru.period)+
-          '</b> siap ('+baru.items.length+' item). Mulai sini app bisa dipakai tanpa internet.</div>';
-        return baru;
-      });
+    return unduhMaster(unit, tagServer).then(function(baru){
+      info.innerHTML='<div class="ok">Daftar item '+unit+' periode <b>'+periodLabel(baru.period)+
+        '</b> siap ('+baru.items.length+' item). Mulai sini app bisa dipakai tanpa internet.</div>';
+      return baru;
     }).catch(function(e){
-      if(m){ info.innerHTML='<div class="warn">Tidak bisa memperbarui dari server ('+e.message+'). '+
+      if(m){ info.innerHTML='<div class="warn">Tidak bisa memperbarui dari server ('+esc(e.message)+'). '+
         'Memakai daftar tersimpan periode <b>'+periodLabel(m.period)+'</b>.</div>'; return m; }
-      info.innerHTML='<div class="err">Gagal mengunduh daftar item '+unit+' ('+e.message+').<br>'+
+      info.innerHTML='<div class="err">Gagal mengunduh daftar item '+unit+' ('+esc(e.message)+').<br>'+
         'Lakukan saat ada sinyal, atau minta Cost Control mengunggah masternya.</div>';
       return null;
     });
   });
 }
+function unduhMaster(unit, tag){
+  return fetch('master/'+unit+'.json?t='+Date.now()).then(function(r){
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    tag=tag||(r.headers && (r.headers.get('ETag')||r.headers.get('Last-Modified')))||'';
+    return r.json();
+  }).then(function(o){
+    var baru=unpackMaster(o); baru.tag=tag;
+    return simpanMaster(baru);
+  });
+}
+/* Tombol mulai hanya aktif bila daftar store sudah termuat. */
+function siapMulai(ya){ document.getElementById('btnMulai').disabled=!ya; document.getElementById('btnMulai').style.opacity=ya?1:.5; }
+var muatKe=0;                                  /* hanya hasil pemuatan terakhir yang dipakai */
 function fillStores(){
-  var u=document.getElementById('pickUnit').value;
+  var u=document.getElementById('pickUnit').value, ke=++muatKe;
   var selStore=document.getElementById('pickStore');
-  selStore.innerHTML='<option>memuat…</option>';
+  siapMulai(false);
+  selStore.innerHTML='<option value="">memuat…</option>';
+  if(!u) return;
   pastikanMaster(u).then(function(m){
-    if(!m){ selStore.innerHTML='<option>(belum ada)</option>'; return; }
+    if(ke!==muatKe) return;
+    if(!m){ selStore.innerHTML='<option value="">(belum ada)</option>'; return; }
+    return itemUnit(u).then(function(ms){
+      if(ke!==muatKe) return;
+      document.getElementById('pickPeriod').innerHTML = ms.map(function(x){
+        return '<option value="'+x.period+'">'+periodLabel(x.period)+'</option>'; }).join('');
+      document.getElementById('pickPeriodBox').classList.toggle('hide', ms.length<2);
+      return isiStore();
+    });
+  });
+}
+function isiStore(){
+  var u=document.getElementById('pickUnit').value, p=document.getElementById('pickPeriod').value;
+  var selStore=document.getElementById('pickStore'), ke=muatKe;
+  siapMulai(false);
+  return get('meta', kItem(u,p)).then(function(m){
+    if(ke!==muatKe || !m) return;
     var seen={}, opts=[];
     m.items.forEach(function(i){ if(!seen[i.store]){ seen[i.store]=1; opts.push(i.store); } });
-    selStore.innerHTML = opts.map(function(s){ return '<option>'+s+'</option>'; }).join('');
+    selStore.innerHTML = opts.map(function(s){ return '<option value="'+esc(s)+'">'+esc(s)+'</option>'; }).join('');
     /* peringatan bila periode master bukan bulan berjalan */
+    var w=document.getElementById('pickLama'); if(w) w.remove();
     if(m.period!==periodPrev() && m.period!==periodNow()){
-      document.getElementById('pickInfo').innerHTML +=
-        '<div class="warn" style="margin-top:8px">⚠️ Daftar item ini periode <b>'+periodLabel(m.period)+
-        '</b>, bukan bulan berjalan. Pastikan Cost Control sudah mengunggah master terbaru sebelum menghitung.</div>';
+      document.getElementById('pickInfo').insertAdjacentHTML('beforeend',
+        '<div class="warn" id="pickLama" style="margin-top:8px">⚠️ Daftar item ini periode <b>'+periodLabel(m.period)+
+        '</b>, bukan bulan berjalan. Pastikan Cost Control sudah mengunggah master terbaru sebelum menghitung.</div>');
     }
+    siapMulai(true);
   });
 }
 function startSession(){
-  S.unit  = document.getElementById('pickUnit').value;
-  S.store = document.getElementById('pickStore').value;
-  S.user  = document.getElementById('pickUser').value.trim();
-  get('master', S.unit).then(function(m){
-    S.period = m.period;
+  var nama=document.getElementById('pickUser').value.trim(), st=document.getElementById('pickStore').value;
+  if(!st){ alert('Daftar store belum siap. Tunggu sampai selesai dimuat.'); return; }
+  if(!nama){ alert('Isi nama petugas terlebih dahulu. Nama dicatat pada setiap hitungan dan tercantum di laporan.');
+    document.getElementById('pickUser').focus(); return; }
+  return bukaSesi(document.getElementById('pickUnit').value, document.getElementById('pickPeriod').value, st, nama);
+}
+function bukaSesi(unit, period, store, nama){
+  return Promise.all([get('meta', kItem(unit,period)), get('meta', kQty(unit,period))]).then(function(r){
+    var m=r[0];
+    if(!m || !m.items.some(function(i){ return i.store===store; })){
+      alert('Daftar item untuk '+unit+' / '+store+' tidak ditemukan. Pilih ulang unit dan store.'); throw new Error('sesi batal'); }
+    S.unit=unit; S.period=period; S.store=store; S.user=nama;
     S.master = m.items;
-    S.allItems = m.items;
+    S.qty    = r[1] ? r[1].q : null;           /* null = perangkat petugas, qty sistem tidak diketahui */
     S.items  = m.items.filter(function(i){ return i.store===S.store; });
     /* Peta per ArtNo untuk pencarian LINTAS STORE.
        Kalau item terdaftar di store aktif, catatan store aktif yang dipakai;
@@ -807,28 +983,34 @@ function startSession(){
       var it = S.metaCross[a];
       if(it.store === S.store){ S.crossList.push(it); }
       else {
-        /* salinan untuk ditampilkan: dicatat atas nama store aktif, qty sistem 0 di sini */
-        S.crossList.push({art:it.art, desc:it.desc, uom:it.uom, price:it.price, section:it.section,
-                          grup:it.grup, partial:it.partial, store:S.store, qtySys:0,
-                          foreign:it.store, sysAtHome:it.qtySys});
+        /* salinan untuk ditampilkan: dicatat atas nama store aktif */
+        S.crossList.push({art:it.art, desc:it.desc, uom:it.uom, section:it.section,
+                          grup:it.grup, partial:it.partial, store:S.store, ada:0, foreign:it.store});
       }
     });
     return loadCounts();
   }).then(function(){
     document.getElementById('sesLabel').textContent = labelUnit(S.unit) + ' — ' + S.store;
-    document.getElementById('sesMeta').innerHTML = 'Periode <b>'+periodLabel(S.period)+'</b>'+(S.user?' • '+esc(S.user):'');
+    document.getElementById('sesMeta').innerHTML = 'Periode <b>'+periodLabel(S.period)+'</b> • '+esc(S.user);
     document.getElementById('hdrSub').textContent   = S.unit+' / '+S.store;
-    put('meta', {key:'lastSession', unit:S.unit, period:S.period, store:S.store, user:S.user, at:new Date().toISOString()});
+    put('meta', {key:'lastSession', unit:S.unit, period:S.period, store:S.store, user:S.user, at:new Date().toISOString()}).catch(function(){});
+    document.getElementById('q').value='';
+    document.getElementById('list').innerHTML='';
+    S.grup='ALL'; S.sec='ALL';
     buildChips(); S.limit=60; renderList(); go('scMain');
-  });
+  }).catch(function(e){ if(e.message!=='sesi batal') galat('Sesi gagal dibuka: '+(e.message||e)); });
 }
+/* Qty sistem dan harga hanya tersedia di perangkat Cost Control. */
+function sys(store, art){ if(!S.qty) return ''; var x=S.qty[store+'|'+art]; return x?x[0]:0; }
+function harga(art, store){ if(!S.qty) return 0;
+  var a=S.qty[S.store+'|'+art], b=S.qty[store+'|'+art]; return (a&&a[1])||(b&&b[1])||0; }
 /* Kunci data hitung WAJIB memuat periode, supaya hasil bulan lalu
    tidak ikut terbawa saat master bulan baru dipasang. */
 function ck(art){ return S.unit+'|'+S.period+'|'+S.store+'|'+art; }
 function loadCounts(){
   S.counts={}; S.photos={};
   return all('counts').then(function(cs){
-    cs.forEach(function(c){ if(c.unit===S.unit && c.store===S.store && c.period===S.period) S.counts[c.art]=c; });
+    cs.forEach(function(c){ if(c.unit===S.unit && c.store===S.store && c.period===S.period) S.counts[c.art]=hitungUlang(lengkapi(c)); });
     return all('photos');
   }).then(function(ps){
     ps.forEach(function(p){ if(p.unit===S.unit && p.store===S.store && p.period===S.period){ (S.photos[p.art]=S.photos[p.art]||[]).push(p); } });
@@ -873,29 +1055,32 @@ function filtered(){
   return basis().filter(function(i){
     if(S.grup!=='ALL' && i.grup!==S.grup) return false;
     if(S.sec !=='ALL' && i.section!==S.sec) return false;
-    if(S.mode===1 && S.counts[i.art]) return false;              // hanya yang belum diisi
-    if(S.mode===2 && !(i.qtySys>0)) return false;                 // hanya yang ada stok di sistem
+    if(S.mode===1 && terhitung(i.art)) return false;             // hanya yang belum diisi
+    if(S.mode===2 && !i.ada) return false;                        // hanya yang ada stok di sistem
     if(q && i.art.indexOf(q)<0 && i.desc.toLowerCase().indexOf(q)<0) return false;
     return true;
   });
 }
-function fmt(n){ return (n||0).toLocaleString('id-ID',{maximumFractionDigits:2}); }
+function fmt(n){ return (n||0).toLocaleString('id-ID',{maximumFractionDigits:4}); }
 
 function renderList(){
+  simpanKetikan();                             /* angka yang sudah diketik tidak boleh hilang */
   var f=filtered(), shown=f.slice(0,S.limit), h='';
   for(var k=0;k<shown.length;k++){
     var i=shown[k], c=S.counts[i.art], ph=S.photos[i.art]||[];
     var adaFoto = (S.photos[i.art]||[]).length>0;
     var adaNote = !!(c && c.note);
-    h+='<div class="item'+(c?' done':'')+'" id="it_'+i.art+'">'+
+    h+='<div class="item'+(terhitung(i.art)?' done':'')+'" id="it_'+i.art+'">'+
        '<div class="hdr"><span class="art">'+i.art+'</span>'+
-         '<span class="sys'+(i.qtySys>0?' has':'')+'">Sistem '+fmt(i.qtySys)+' '+esc(i.uom)+'</span></div>'+
+         /* angka stok sistem sengaja tidak ditampilkan agar hitungan tidak disamakan */
+         '<span class="sys'+(i.ada?' has':'')+'">'+(i.ada?'Ada saldo • ':'')+esc(i.uom)+'</span></div>'+
        '<div class="desc">'+esc(i.desc)+'</div>'+
        '<div class="meta">'+esc(i.section)+(i.grup==='FG'?' • FG':'')+
-         (i.foreign?' • <b style="color:#b3401a">terdaftar di '+esc(i.foreign)+' (sistem '+fmt(i.sysAtHome)+')</b>':'')+
+         (i.foreign?' • <b style="color:#b3401a">terdaftar di '+esc(i.foreign)+'</b>':'')+
          (i.partial?' • <b style="color:#c0392b">harga belum tersedia</b>':'')+'</div>'+
        '<div class="qtyline">'+
-         '<input type="number" inputmode="decimal" step="any" id="in_'+i.art+'" placeholder="Jumlah fisik '+esc(i.uom)+'"'+
+         '<input type="text" inputmode="decimal" autocomplete="off" data-qty="'+i.art+'" id="in_'+i.art+'" placeholder="Jumlah fisik '+esc(i.uom)+'"'+
+           ' onchange="if(document.hasFocus())addQty(\''+i.art+'\')"'+
            ' onkeydown="if(event.key===\'Enter\'){event.preventDefault();addQty(\''+i.art+'\',true);}">'+
          '<button class="btn-ok btn-sm" onclick="addQty(\''+i.art+'\')">+</button>'+
          '<button class="btn2 btn-sm" onclick="takePhoto(\''+i.art+'\')">📷'+
@@ -927,7 +1112,7 @@ function thumbHtml(art){
 }
 function updProgress(){
   var tot=S.items.length, done=0;
-  S.items.forEach(function(i){ if(S.counts[i.art]) done++; });
+  S.items.forEach(function(i){ if(terhitung(i.art)) done++; });
   var pc = tot? Math.round(done/tot*100):0;
   document.getElementById('progBar').style.width = pc+'%';
   document.getElementById('progTxt').textContent = done+' dari '+tot+' item telah dihitung ('+pc+'%)';
@@ -937,43 +1122,114 @@ function updProgress(){
 /* Menyimpan qty tanpa membangun ulang seluruh daftar,
    supaya posisi layar dan fokus keyboard tidak melompat. */
 function totalHtml(art){
-  var c=S.counts[art]; if(!c) return '';
-  var m=S.metaCross[art]||{};
-  return 'Jumlah tercatat: '+fmt(c.qty)+' '+esc(m.uom||'')+' ('+c.n+'x) '+
-    '<a href="javascript:void(0)" style="font-size:12px;color:#b3401a" onclick="resetQty(\''+art+'\')">hapus</a>';
+  var c=S.counts[art]; if(!c || !(c.log||[]).length) return '';
+  var m=S.metaCross[art]||c;
+  return (c.n ? 'Jumlah tercatat: '+fmt(c.qty)+' '+esc(m.uom||'')+' ('+c.n+'x) ' : 'Belum dihitung (hitungan dibatalkan) ')+
+    '<a href="javascript:void(0)" onclick="bukaRiwayat(\''+art+'\')">riwayat</a>'+
+    (c.n ? ' &nbsp;<a href="javascript:void(0)" onclick="resetQty(\''+art+'\')">hapus</a>' : '')+
+    (S.riwayat===art ? riwayatHtml(c) : '');
+}
+function riwayatHtml(c){
+  return '<div class="log">'+c.log.map(function(e){
+    var t=(e.v<0?'':'+')+fmt(e.v)+' • '+tglJam(e.at)+(e.by?' • '+esc(e.by):'');
+    return e.x ? '<s>'+t+'</s> dibatalkan '+tglJam(e.x.at)+(e.x.by?' oleh '+esc(e.x.by):'')
+      : t+' <a href="javascript:void(0)" onclick="batalEntri(\''+c.art+'\',\''+encodeURIComponent(e.id).replace(/'/g,'%27')+'\')">batalkan</a>';
+  }).join('<br>')+'</div>';
+}
+function bukaRiwayat(art){ var lama=S.riwayat; S.riwayat = lama===art ? null : art; if(lama && lama!==art) refreshRow(lama); refreshRow(art); }
+function tglJam(iso){
+  var d=new Date(iso); if(!iso || isNaN(d)) return '-';
+  function z(n){ return ('0'+n).slice(-2); }
+  return z(d.getDate())+'/'+z(d.getMonth()+1)+'/'+d.getFullYear()+' '+z(d.getHours())+':'+z(d.getMinutes());
 }
 function refreshRow(art){
   var it=document.getElementById('it_'+art);
-  if(it){ if(S.counts[art]) it.classList.add('done'); else it.classList.remove('done'); }
+  if(it){ if(terhitung(art)) it.classList.add('done'); else it.classList.remove('done'); }
   var t=document.getElementById('tot_'+art); if(t) t.innerHTML=totalHtml(art);
   updProgress();
 }
 /* pindah ke kolom qty item berikutnya setelah Enter */
-function focusNext(art){
-  var f=filtered(), idx=-1;
-  for(var i=0;i<f.length;i++){ if(f[i].art===art){ idx=i; break; } }
-  if(idx<0 || idx+1>=Math.min(f.length,S.limit)) return;
-  var nx=document.getElementById('in_'+f[idx+1].art);
-  if(nx){ nx.focus(); if(nx.scrollIntoView) nx.scrollIntoView({block:'center'}); }
+function itemSetelah(art){
+  var f=filtered();
+  for(var i=0;i+1<Math.min(f.length,S.limit);i++) if(f[i].art===art) return f[i+1].art;
+  return null;
 }
+/* Membaca angka gaya Indonesia maupun Inggris: "1,5" dan "1.5" sama-sama satu setengah.
+   "1.500" bisa berarti seribu lima ratus atau satu setengah, jadi ditanyakan. null = tidak terbaca. */
+function bacaAngka(teks, nama){
+  var t=String(teks).replace(/\s/g,'');
+  if(/^-?\d+$/.test(t)) return parseFloat(t);
+  if(/^-?[1-9]\d{0,2}([.,])\d{3}$/.test(t)){
+    var ribu=parseFloat(t.replace(/[.,]/,'')), desi=parseFloat(t.replace(',','.'));
+    return confirm(nama+'\nAnda mengetik '+t+'. Maksudnya '+ribu+' (tanpa koma)?\n\nOK = '+ribu+'\nBatal = '+String(desi).replace('.',',')) ? ribu : desi;
+  }
+  if(/^-?\d+[.,]\d+$/.test(t) || /^-?[.,]\d+$/.test(t)) return parseFloat(t.replace(',','.'));
+  if(/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(t)) return parseFloat(t.replace(/\./g,'').replace(',','.'));
+  if(/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t)) return parseFloat(t.replace(/,/g,''));
+  return null;
+}
+function catatanBaru(art){
+  var m=S.metaCross[art]||{};
+  return {key:ck(art), unit:S.unit, period:S.period, store:S.store, art:art, desc:m.desc||'', uom:m.uom||'',
+          qty:0, n:0, note:'', user:S.user, log:[]};
+}
+/* Menulis perubahan satu item. Layar diperbarui dulu; bila perangkat gagal menyimpan,
+   layar dikembalikan ke keadaan sebelumnya dan petugas diberi tahu. */
+function ubahCatatan(art, ubah, pesanGagal){
+  var c = S.counts[art] ? salin(S.counts[art]) : catatanBaru(art), batal=ubah(c);
+  c.user=S.user; S.counts[art]=hitungUlang(c); refreshRow(art);
+  var sesi=ck(art);
+  return simpanCatatan(c).then(function(h){
+    if(ck(art)!==sesi) return;                 /* sesi sudah berganti */
+    S.counts[art]=gabungCatatan(S.counts[art], h); refreshRow(art);
+  }).catch(function(e){
+    if(ck(art)===sesi && S.counts[art]){ batal(S.counts[art]); hitungUlang(S.counts[art]); refreshRow(art); }
+    galat(pesanGagal+' TIDAK tersimpan ('+(e.message||e.name||e)+').');
+  });
+}
+var sedangTambah=false;
 function addQty(art, lanjut){
-  var el=document.getElementById('in_'+art); var v=parseFloat(el.value);
-  if(isNaN(v)){ el.focus(); return; }
-  var c = S.counts[art] || {key:ck(art), unit:S.unit, period:S.period, store:S.store, art:art, qty:0, n:0, note:'', user:S.user};
-  c.qty = Math.round((c.qty + v)*10000)/10000; c.n += 1; c.at = new Date().toISOString(); c.user=S.user;
-  S.counts[art]=c; el.value='';
-  put('counts', c);
-  refreshRow(art);
-  if(lanjut) focusNext(art);
+  var el=document.getElementById('in_'+art); if(!el || sedangTambah) return true;
+  var teks=el.value.trim();
+  if(!teks) return true;
+  var nm=((S.metaCross[art]||{}).desc||'')+' ('+art+')';
+  sedangTambah=true;                           /* mencegah tercatat dua kali saat dialog terbuka */
+  var v=bacaAngka(teks, nm), c=S.counts[art];
+  sedangTambah=false;
+  if(v===null){ alert('Angka "'+teks+'" untuk '+nm+' tidak terbaca dan BELUM tercatat. Contoh yang benar: 12 atau 1,5'); el.value=''; return false; }
+  if(bulat((c?c.qty:0)+v)<0){ alert('Jumlah '+nm+' tidak boleh kurang dari nol. Angka '+teks+' BELUM tercatat.'); el.value=''; return false; }
+  var nx = lanjut ? itemSetelah(art) : null;
+  el.value='';
+  var id=idBaru();
+  ubahCatatan(art, function(c){
+    c.log.push({id:id, v:v, at:new Date().toISOString(), by:S.user});
+    return function(c){ c.log=c.log.filter(function(e){ return e.id!==id; }); };
+  }, 'Hitungan '+fmt(v)+' untuk '+nm);
+  if(nx){ var n=document.getElementById('in_'+nx); if(n){ n.focus(); if(n.scrollIntoView) n.scrollIntoView({block:'center'}); } }
+  return true;
+}
+/* Mencatat angka yang sudah diketik tetapi belum ditekan "+". */
+function simpanKetikan(){
+  var els=document.querySelectorAll('#list input[data-qty]'), ok=true;
+  for(var i=0;i<els.length;i++) if(els[i].value.trim() && !addQty(els[i].getAttribute('data-qty'))) ok=false;
+  return ok;
 }
 function resetQty(art){
-  if(!confirm('Hapus hasil perhitungan untuk item '+art+'?')) return;
-  delete S.counts[art];
-  del('counts', ck(art)).then(function(){ refreshRow(art); });
+  if(!confirm('Batalkan seluruh hasil perhitungan untuk item '+art+'?\nItem kembali berstatus belum dihitung, dan riwayatnya tetap tercatat.')) return;
+  batalkan(art, function(){ return true; });
 }
+function batalEntri(art, id){ id=decodeURIComponent(id); batalkan(art, function(e){ return e.id===id; }); }
+function batalkan(art, pilih){
+  var x={at:new Date().toISOString(), by:S.user}, kena={};
+  ubahCatatan(art, function(c){
+    c.log.forEach(function(e){ if(!e.x && pilih(e)){ e.x=x; kena[e.id]=1; } });
+    return function(c){ c.log.forEach(function(e){ if(kena[e.id]) delete e.x; }); };
+  }, 'Pembatalan hitungan item '+art);
+}
+/* Keterangan tidak mengubah status hitung: item tetap "belum dihitung" sampai ada angka. */
 function setNote(art, val){
-  var c = S.counts[art] || {key:ck(art), unit:S.unit, period:S.period, store:S.store, art:art, qty:0, n:0, user:S.user};
-  c.note = val; S.counts[art]=c; put('counts', c);
+  var lama=(S.counts[art]||{}).note||'';
+  ubahCatatan(art, function(c){ c.note=val; c.noteAt=new Date().toISOString(); return function(c){ c.note=lama; }; }, 'Keterangan item '+art);
 }
 
 /* --- foto: kompres 800px / JPEG 0.6, maksimal 2 per item --- */
@@ -1001,7 +1257,9 @@ document.getElementById('camIn').addEventListener('change', function(e){
       var rec={key:ck(art)+'|'+uid, unit:S.unit, period:S.period, store:S.store, art:art,
                urut:(S.photos[art]||[]).length, data:data, w:cv.width, h:cv.height};
       (S.photos[art]=S.photos[art]||[]).push(rec);
-      put('photos', rec).then(function(){ gambarUlangThumb(art); });
+      put('photos', rec).then(function(){ gambarUlangThumb(art); }).catch(function(e){
+        S.photos[art]=(S.photos[art]||[]).filter(function(p){ return p!==rec; }); gambarUlangThumb(art);
+        galat('Foto item '+art+' TIDAK tersimpan ('+(e.message||e.name||e)+').'); });
     };
     img.src=rd.result;
   };
@@ -1032,6 +1290,7 @@ function delPhoto(art, idx){
    BLOK 9 : RINGKASAN + REKOMENDASI 5 ITEM
    ===================================================================== */
 function finishCount(){
+  if(!simpanKetikan()) return;                 /* ada angka yang tidak terbaca */
   /* Peringatan disampaikan satu kali, sebelum masuk ke layar laporan. */
   var sisa = belumDihitung().length;
   if(sisa){
@@ -1039,38 +1298,43 @@ function finishCount(){
       'namun belum dihitung.\n\nLanjutkan ke layar laporan?')) return;
   }
   var rows=collect(), belum=sisa, tot=0, nFoto=0, nSelisih=0;
-  rows.forEach(function(r){ tot+=r.amount; if(r.foto==='Y') nFoto++; if(Math.abs(r.selisih)>0.0001) nSelisih++; });
+  rows.forEach(function(r){ tot+=r.amount; if(r.foto==='Y') nFoto++; if(r.selisih!=='' && Math.abs(r.selisih)>0.0001) nSelisih++; });
+  var tahu=!!S.qty, nHilang=rows.filter(function(r){ return r.hilang; }).length;
   document.getElementById('sumBox').innerHTML =
     '<table><tr><th>Unit / Store</th><td>'+esc(labelUnit(S.unit))+' / '+esc(S.store)+'</td></tr>'+
     '<tr><th>Periode</th><td><b>'+periodLabel(S.period)+'</b></td></tr>'+
+    '<tr><th>Dihitung oleh</th><td>'+(esc(daftarPetugas())||'-')+'</td></tr>'+
     '<tr><th>Item telah dihitung</th><td>'+rows.length+' dari '+S.items.length+'</td></tr>'+
-    '<tr><th>Nilai persediaan fisik</th><td><b>Rp '+fmt(Math.round(tot))+'</b></td></tr>'+
-    '<tr><th>Item berselisih dengan sistem</th><td>'+nSelisih+'</td></tr>'+
+    (tahu ? '<tr><th>Nilai persediaan fisik</th><td><b>Rp '+fmt(Math.round(tot))+'</b></td></tr>'+
+    '<tr><th>Item berselisih dengan sistem</th><td>'+nSelisih+'</td></tr>'
+      : '<tr><th>Selisih dan nilai</th><td>Dihitung di perangkat Cost Control</td></tr>')+
     '<tr><th>Item dengan bukti foto</th><td>'+nFoto+'</td></tr>'+
     '<tr><th>Item milik store lain</th><td>'+rows.filter(function(r){return r.homeStore;}).length+'</td></tr>'+
     '<tr><th>Bersaldo di sistem, belum dihitung</th><td>'+
       (belum? '<b style="color:#b3401a">'+belum+' item</b>':'0')+'</td></tr></table>'+
+    (nHilang? '<div class="warn" style="margin-top:8px"><b>'+nHilang+' item</b> sudah dihitung tetapi tidak ada lagi pada daftar item terbaru. '+
+      'Hitungannya tetap dicantumkan pada laporan.</div>':'')+
     (belum? '<div class="warn" style="margin-top:8px">Terdapat <b>'+belum+' item</b> yang tercatat bersaldo pada sistem '+
       'namun belum dihitung. Item tersebut tetap dicantumkan pada laporan dengan kolom Qty Fisik dikosongkan dan '+
       'status <b>Belum dihitung</b>. Aplikasi tidak mengisinya dengan angka nol maupun menyamakannya dengan catatan sistem, '+
       'sehingga penentuan perlakuannya berada pada Cost Control.</div>':'');
-  var sp=document.getElementById('sgPetugas'); if(sp && !sp.value) sp.value = S.user||'';
   var sw=document.getElementById('sigWarn');
   if(sw) sw.innerHTML = belum ?
     '<div class="warn"><b>Perhatian sebelum menandatangani.</b><br>Masih terdapat <b>'+belum+' item</b> '+
     'yang tercatat bersaldo pada sistem namun belum dihitung. Tanda tangan pada laporan ini berarti '+
     'pengesahan atas perhitungan yang belum lengkap tersebut.</div>' : '';
   muatSig();
+  document.getElementById('pdfPrev').innerHTML='';
   var tanpaHarga = rows.length && !rows.some(function(r){ return r.price>0; });
   document.getElementById('priceWarn').innerHTML = tanpaHarga ?
-    '<div class="warn">Master dari server tidak memuat harga, jadi kolom <b>Price</b> dan <b>Amount</b> '+
-    'akan berisi 0. Harga diisi otomatis oleh makro Report Cost Control lewat pencocokan ArtNo. Ini normal.</div>' : '';
+    '<div class="warn">Perangkat ini tidak memuat harga dan qty sistem, jadi kolom <b>Price</b> dan <b>Amount</b> '+
+    'berisi 0 serta <b>Qty Sistem</b> dan <b>Selisih</b> dikosongkan. Harga diisi oleh makro Report Cost Control lewat pencocokan ArtNo. Ini normal.</div>' : '';
   var rec = recommend(rows);
   document.getElementById('recBox').innerHTML = rec.length ? rec.map(function(r){
     var has=(S.photos[r.art]||[]).length>0;
     return '<div class="item"><div class="art">'+r.art+'</div><div class="desc">'+esc(r.desc)+'</div>'+
-      '<div class="meta">Fisik '+fmt(r.qty)+' berbanding sistem '+fmt(r.qtySys)+', selisih <b>'+fmt(r.selisih)+'</b> '+esc(r.uom)+
-      ' • nilai Rp '+fmt(Math.round(r.amount))+'</div>'+
+      '<div class="meta">Fisik '+fmt(r.qty)+(tahu ? ' berbanding sistem '+fmt(r.qtySys)+', selisih <b>'+fmt(r.selisih)+'</b> '+esc(r.uom)+
+      ' • nilai Rp '+fmt(Math.round(r.amount)) : ' '+esc(r.uom))+'</div>'+
       '<div class="meta" style="margin-top:4px">Dasar usulan: '+r.why+'</div>'+
       (has?'<div class="total">Foto telah tersedia</div>':
         '<button class="btn2 btn-sm" data-fotobtn="'+r.art+'" style="margin-top:6px" onclick="takePhoto(\''+r.art+'\')">Ambil Foto</button>')+
@@ -1078,41 +1342,61 @@ function finishCount(){
   }).join('') : '<div class="note">Belum terdapat data perhitungan.</div>';
   go('scDone');
 }
+function baris(art, c, m, status){
+  var hilang = !m; m = m || {art:art, desc:c.desc||'(tidak ada di daftar item)', uom:c.uom||'', store:S.store};
+  var asing=(m.store!==S.store), hit=(status==='Dihitung'), a=c?aktif(c):[];
+  var q  = S.qty ? (asing?0:sys(S.store,art)) : '';     /* di store ini, item asing belum tercatat */
+  var hr = harga(art, m.store), nama={}, w=a.map(function(e){ return e.at; }).filter(Boolean).sort();
+  a.forEach(function(e){ if(e.by) nama[e.by]=1; });
+  return {art:art, desc:m.desc, uom:m.uom, qty:hit?c.qty:'', price:hr, amount:hit?c.qty*hr:'',
+    note:(c&&c.note)||'', foto:(S.photos[art]||[]).length?'Y':'N', store:S.store, qtySys:q,
+    selisih:(hit && S.qty)?bulat(c.qty-q):'', homeStore:asing?m.store:'', hilang:hilang, ada:asing?0:(m.ada?1:0),
+    status:status, oleh:Object.keys(nama).join(', '), mulai:w[0]||'', akhir:w[w.length-1]||'',
+    riwayat:c?teksRiwayat(c):''};
+}
+function teksRiwayat(c){
+  return (c.log||[]).map(function(e){
+    return (e.v<0?'':'+')+String(e.v).replace('.',',')+' ('+tglJam(e.at)+(e.by?' '+e.by:'')+')'+
+      (e.x?' DIBATALKAN '+tglJam(e.x.at)+(e.x.by?' '+e.x.by:''):'');
+  }).join('; ').substring(0,2000);
+}
+function daftarPetugas(){
+  var n={}; Object.keys(S.counts).forEach(function(a){ aktif(S.counts[a]).forEach(function(e){ if(e.by) n[e.by]=1; }); });
+  return Object.keys(n).join(', ');
+}
 function collect(){
-  var out=[];
-  Object.keys(S.counts).forEach(function(art){
-    var c=S.counts[art]; var m=S.metaCross[art]; if(!m) return;
-    var asing = (m.store !== S.store);
-    var sys   = asing ? 0 : m.qtySys;          // di store ini, item asing belum tercatat
-    out.push({art:art, desc:m.desc, uom:m.uom, qty:c.qty, price:m.price||0,
-      amount:c.qty*(m.price||0), note:c.note||'', foto:(S.photos[art]||[]).length?'Y':'N',
-      store:S.store, qtySys:sys, selisih:Math.round((c.qty-sys)*10000)/10000,
-      homeStore: asing ? m.store : ''});
-  });
-  return out;
+  return Object.keys(S.counts).filter(terhitung).map(function(art){
+    return baris(art, S.counts[art], S.metaCross[art], 'Dihitung'); });
 }
 /* Item yang tercatat bersaldo di sistem namun BELUM dihitung tetap dimunculkan
    pada laporan. Qty Fisik sengaja dibiarkan KOSONG, bukan diisi nol maupun
    disamakan dengan sistem, agar tidak ada angka yang dibuat oleh aplikasi.
    Penentuan perlakuannya diserahkan kepada Cost Control saat penelaahan. */
 function belumDihitung(){
-  var out=[];
-  S.items.forEach(function(i){
-    if(S.counts[i.art]) return;                 /* sudah dihitung */
-    if(!(i.qtySys>0)) return;                   /* tidak bersaldo di sistem */
-    out.push({art:i.art, desc:i.desc, uom:i.uom, qty:'', price:i.price||0, amount:'',
-      note:'', foto:'N', store:S.store, qtySys:i.qtySys, selisih:'', homeStore:'',
-      status:'Belum dihitung'});
-  });
-  return out;
+  return S.items.filter(function(i){ return i.ada && !terhitung(i.art); })
+    .map(function(i){ return baris(i.art, S.counts[i.art], i, 'Belum dihitung'); });
 }
-function collectLengkap(){
-  var a=collect(); a.forEach(function(r){ r.status='Dihitung'; });
-  return a.concat(belumDihitung());
+/* Item tanpa saldo yang hanya memiliki keterangan atau hitungan yang dibatalkan
+   ikut dicantumkan supaya jejaknya tidak hilang dari laporan. */
+function hanyaJejak(){
+  return Object.keys(S.counts).filter(function(a){
+    var c=S.counts[a], m=S.metaCross[a];
+    return !terhitung(a) && (c.note || (c.log||[]).length) && !(m && m.store===S.store && m.ada);
+  }).map(function(a){ return baris(a, S.counts[a], S.metaCross[a], 'Belum dihitung'); });
 }
+function collectLengkap(){ return collect().concat(belumDihitung(), hanyaJejak()); }
 
-/* 3 item selisih nilai terbesar + 2 item nilai fisik terbesar */
+/* 3 item selisih nilai terbesar + 2 item nilai fisik terbesar.
+   Di perangkat petugas selisih tidak diketahui; yang diutamakan adalah item yang
+   tercatat nol padahal bersaldo, kemudian jumlah fisik terbanyak. */
 function recommend(rows){
+  if(!S.qty){
+    var nol=rows.filter(function(r){ return r.qty===0 && r.ada; }).slice(0,3);
+    nol.forEach(function(r){ r.why='dihitung nol, sedangkan sistem mencatat ada saldo'; });
+    var byk=rows.filter(function(r){ return r.qty>0; }).sort(function(x,y){ return y.qty-x.qty; }).slice(0,5-nol.length);
+    byk.forEach(function(r){ r.why='jumlah fisik terbanyak'; });
+    return nol.concat(byk);
+  }
   var pakaiHarga = rows.some(function(r){ return r.price>0; });   // master dari server tidak memuat harga
   var a = rows.slice().sort(function(x,y){
       return pakaiHarga ? Math.abs(y.selisih*y.price)-Math.abs(x.selisih*x.price)
@@ -1189,12 +1473,14 @@ function buildXlsx(rows){
 function dl(blob, name){
   var a=document.createElement('a'), u=URL.createObjectURL(blob);
   a.href=u; a.download=name; document.body.appendChild(a); a.click();
-  setTimeout(function(){ URL.revokeObjectURL(u); a.remove(); }, 1500);
+  setTimeout(function(){ URL.revokeObjectURL(u); a.remove(); }, 120000);   /* iPhone menanyakan dulu sebelum mengunduh; jangan dicabut terlalu cepat */
 }
 /* HEADER WAJIB — kolom A..H persis untuk makro Report Cost Control.
-   Kolom I..K tambahan (tidak mengganggu makro yang membaca A..H). */
+   Kolom I dan seterusnya tambahan (tidak mengganggu makro yang membaca A..H).
+   Qty Sistem dan Selisih kosong bila laporan dibuat di perangkat petugas. */
 var HEADER = ['ArtNo','Description','Unit','Qty Fisik','Price','Amount','Catatan','Ada Foto (Y/N)',
-              'Store','Qty Sistem','Selisih','Terdaftar di Store','Status'];
+              'Store','Qty Sistem','Selisih','Terdaftar di Store','Status',
+              'Unit','Periode','Petugas','Hitung Pertama','Hitung Terakhir','Riwayat Input'];
 function exportXlsx(){
   var rows=collectLengkap();
   if(!rows.length){ alert('Belum terdapat data yang dapat dilaporkan.'); return; }
@@ -1203,7 +1489,8 @@ function exportXlsx(){
   rows.forEach(function(r){
     var amt = (r.amount==='' ? '' : Math.round(r.amount*100)/100);
     data.push([r.art, r.desc, r.uom, r.qty, r.price, amt,
-               r.note, r.foto, r.store, r.qtySys, r.selisih, r.homeStore||'', r.status||'']);
+               r.note, r.foto, r.store, r.qtySys, r.selisih, r.homeStore||'', r.status||'',
+               S.unit, S.period, r.oleh, r.mulai?tglJam(r.mulai):'', r.akhir?tglJam(r.akhir):'', r.riwayat]);
   });
   dl(buildXlsx(data), 'SO_'+S.unit+'_'+safe(S.store)+'_'+S.period+'.xlsx');
 }
@@ -1223,14 +1510,13 @@ function exportPhotos(){
 function exportJson(){
   var counts=[]; Object.keys(S.counts).forEach(function(a){ counts.push(S.counts[a]); });
   var photos=[]; Object.keys(S.photos).forEach(function(a){ S.photos[a].forEach(function(p){ photos.push(p); }); });
-  var obj={type:'SO_PLATARAN', unit:S.unit, store:S.store, period:S.period, user:S.user, counts:counts, photos:photos};
+  var obj={type:'SO_PLATARAN', v:2, unit:S.unit, store:S.store, period:S.period, user:S.user, counts:counts, photos:photos};
   dl(new Blob([JSON.stringify(obj)],{type:'application/json'}),
      'BACKUP_'+S.unit+'_'+safe(S.store)+'_'+S.period+'.json');
 }
 function exportAllJson(){
-  Promise.all([all('counts'), all('photos'), all('master')]).then(function(r){
-    var obj={type:'SO_PLATARAN_ALL', counts:r[0], photos:r[1],
-             masters:r[2].map(function(m){ return {unit:m.unit, period:m.period, items:m.items}; })};
+  Promise.all([all('counts'), all('photos'), semuaItem(), metaAwalan('qty|')]).then(function(r){
+    var obj={type:'SO_PLATARAN_ALL', v:2, counts:r[0], photos:r[1], items:r[2], qty:r[3]};
     dl(new Blob([JSON.stringify(obj)],{type:'application/json'}), 'BACKUP_SEMUA_'+new Date().toISOString().slice(0,10)+'.json');
   });
 }
@@ -1242,8 +1528,10 @@ function exportAllJson(){
      p  = periode
      st = daftar nama store (item menyimpan nomor urutnya saja)
      sc = daftar nama section
-     i  = [ArtNo, Description, Satuan, QtySistem, no_store, no_section, grup]
-   HARGA TIDAK DISERTAKAN — repo GitHub bersifat publik. Kolom Price/Amount
+     i  = [ArtNo, Description, Satuan, ada_saldo, no_store, no_section, grup]
+     v  = 2 : ada_saldo berisi 1/0. Berkas lama (tanpa v) berisi qty sistem; angkanya
+              diubah menjadi 1/0 saat diunduh dan tidak disimpan di perangkat petugas.
+   QTY SISTEM dan HARGA TIDAK DISERTAKAN — repo GitHub bersifat publik. Kolom Price/Amount
    di file export diisi oleh makro Report Cost Control lewat pencocokan ArtNo.
    ===================================================================== */
 var GRUPS = ['Food','Beverage','Material','FG'];
@@ -1253,47 +1541,84 @@ function packMaster(m){
   m.items.forEach(function(it){
     if(si[it.store]===undefined){ si[it.store]=st.length; st.push(it.store); }
     if(ci[it.section]===undefined){ ci[it.section]=sc.length; sc.push(it.section); }
-    rows.push([it.art, it.desc, it.uom, it.qtySys, si[it.store], ci[it.section], GRUPS.indexOf(it.grup)]);
+    rows.push([it.art, it.desc, it.uom, it.ada?1:0, si[it.store], ci[it.section], GRUPS.indexOf(it.grup)]);
   });
-  return {unit:m.unit, p:m.period, noPrice:true, st:st, sc:sc, i:rows};
+  return {v:2, unit:m.unit, p:m.period, noPrice:true, noQty:true, st:st, sc:sc, i:rows};
 }
 function unpackMaster(o){
-  return {unit:o.unit, period:o.p, noPrice:!!o.noPrice, importedAt:new Date().toISOString(),
+  if(!o || !o.unit || !o.p || !o.i) throw new Error('isi berkas master tidak dikenali');
+  return {unit:o.unit, period:o.p,
     items:o.i.map(function(r){
-      return {art:r[0], desc:r[1], uom:r[2], qtySys:r[3], price:0,
+      return {art:r[0], desc:r[1], uom:r[2], ada:r[3]>0?1:0,
               store:o.st[r[4]], section:o.sc[r[5]], grup:GRUPS[r[6]]||'Material'};
     })};
 }
-/* Cost Control: hasilkan satu file per unit untuk di-upload ke folder master/ */
-function exportMasterJson(){
-  all('master').then(function(ms){
-    if(!ms.length){ alert('Daftar item belum tersedia. Lakukan impor berkas SOH terlebih dahulu.'); return; }
-    ms.forEach(function(m, k){
-      setTimeout(function(){
-        var txt = JSON.stringify(packMaster(m));
-        dl(new Blob([txt],{type:'application/json'}), m.unit+'.json');
-      }, k*800);   // jeda agar browser tidak memblokir unduhan beruntun
-    });
-    alert('Dibuat '+ms.length+' file: '+ms.map(function(m){return m.unit+'.json';}).join(', ')+
-      '\n\nUpload ke repo GitHub ke dalam folder "master/". Setelah itu tim cukup menekan '+
-      '"Ambil Master dari Server" — tanpa import, tanpa kirim file.\n\nCatatan: file ini TIDAK memuat harga.');
+/* Cost Control: hasilkan satu file per unit untuk di-upload ke folder master/.
+   Hanya periode terbaru tiap unit. */
+function itemTerbaruPerUnit(){
+  return semuaItem().then(function(ms){
+    var t={}; ms.forEach(function(m){ if(!t[m.unit] || t[m.unit].period<m.period) t[m.unit]=m; });
+    return Object.keys(t).sort().map(function(u){ return t[u]; });
   });
+}
+function unduhBeruntun(daftar){              /* jeda agar browser tidak memblokir unduhan beruntun */
+  daftar.forEach(function(d,k){ setTimeout(function(){
+    dl(new Blob([JSON.stringify(d.isi)],{type:'application/json'}), d.nama); }, k*800); });
+}
+function exportMasterJson(){
+  itemTerbaruPerUnit().then(function(ms){
+    if(!ms.length){ alert('Daftar item belum tersedia. Lakukan impor berkas SOH terlebih dahulu.'); return; }
+    unduhBeruntun(ms.map(function(m){ return {nama:m.unit+'.json', isi:packMaster(m)}; }));
+    alert('Dibuat '+ms.length+' berkas daftar item:\n'+ms.map(function(m){return m.unit+'.json (periode '+periodLabel(m.period)+')';}).join('\n')+
+      '\n\nUnggah hanya unit yang baru diperbarui ke folder "master/" di GitHub.\nBerkas ini TIDAK memuat qty sistem maupun harga.');
+  });
+}
+/* Qty sistem dipisah dari daftar item. Berkas ini untuk perangkat Cost Control lain,
+   bukan untuk repo, karena isi repo dapat dibaca siapa saja. */
+function exportQtyJson(){
+  metaAwalan('qty|').then(function(qs){
+    var t={}; qs.forEach(function(q){ if(!t[q.unit] || t[q.unit].period<q.period) t[q.unit]=q; });
+    var ds=Object.keys(t).sort().map(function(u){ return t[u]; });
+    if(!ds.length){ alert('Perangkat ini belum memuat qty sistem. Lakukan impor berkas SOH terlebih dahulu.'); return; }
+    unduhBeruntun(ds.map(function(q){
+      var isi=Object.keys(q.q).map(function(k){ var p=k.lastIndexOf('|'); return [k.substring(p+1), k.substring(0,p), q.q[k][0]]; });
+      return {nama:'QTY_'+q.unit+'_'+q.period+'.json', isi:{type:'SO_PLATARAN_QTY', unit:q.unit, p:q.period, q:isi}}; }));
+    alert('Dibuat '+ds.length+' berkas qty sistem.\n\nJANGAN diunggah ke GitHub. Simpan untuk Cost Control saja.');
+  });
+}
+function bacaQty(o){
+  if(!o || o.type!=='SO_PLATARAN_QTY' || !o.unit || !o.p || !Array.isArray(o.q)) throw new Error('bukan berkas qty sistem');
+  var q={}; o.q.forEach(function(r){ q[r[1]+'|'+r[0]]=[r[2]||0,0]; });
+  return get('meta', kQty(o.unit,o.p)).then(function(lama){
+    /* harga dari impor SOH di perangkat ini dipertahankan */
+    if(lama) Object.keys(q).forEach(function(k){ if(lama.q[k]) q[k][1]=lama.q[k][1]; });
+    return put('meta', {key:kQty(o.unit,o.p), unit:o.unit, period:o.p, at:new Date().toISOString(), q:q});
+  }).then(function(){
+    if(S.unit===o.unit && S.period===o.p) S.qty=q;
+    return {unit:o.unit, period:o.p, n:o.q.length};
+  });
+}
+function muatQty(){
+  var f=document.getElementById('qtyFile').files[0], box=document.getElementById('qtyResult');
+  if(!f){ box.innerHTML='<div class="err">Berkas belum dipilih.</div>'; return; }
+  var rd=new FileReader();
+  rd.onload=function(){
+    Promise.resolve().then(function(){ return bacaQty(JSON.parse(rd.result)); }).then(function(h){
+      box.innerHTML='<div class="ok">Qty sistem <b>'+esc(h.unit)+'</b> periode <b>'+periodLabel(h.period)+'</b> termuat ('+h.n+' baris). '+
+        'Selisih kini dihitung pada laporan di perangkat ini.</div>';
+    }).catch(function(e){ box.innerHTML='<div class="err">Berkas tidak dapat dimuat: '+esc(e.message||e)+'</div>'; });
+  };
+  rd.readAsText(f);
 }
 /* Petugas: tarik master unitnya sendiri dari server */
 function fetchMaster(unitArg){
   var unit = unitArg || document.getElementById('fetchUnit').value;
   var box  = document.getElementById('fetchResult');
   if(box) box.innerHTML = '<div class="note">Mengambil master '+unit+'…</div>';
-  return fetch('master/'+unit+'.json?t='+Date.now()).then(function(r){
-    if(!r.ok) throw new Error('HTTP '+r.status);
-    return r.json();
-  }).then(function(o){
-    var m = unpackMaster(o);
-    return put('master', m).then(function(){
-      if(box) box.innerHTML = '<div class="ok">Master <b>'+unit+'</b> periode '+m.period+
-        ' tersimpan: '+m.items.length+' item. Sekarang app bisa dipakai tanpa internet.</div>';
-      refreshHome(); return m;
-    });
+  return unduhMaster(unit).then(function(m){
+    if(box) box.innerHTML = '<div class="ok">Master <b>'+unit+'</b> periode '+periodLabel(m.period)+
+      ' tersimpan: '+m.items.length+' item. Sekarang app bisa dipakai tanpa internet.</div>';
+    refreshHome(); return m;
   }).catch(function(e){
     if(box) box.innerHTML = '<div class="err">Gagal mengambil master '+unit+' ('+e.message+').<br>'+
       'Kemungkinan: belum di-upload Cost Control, tidak ada sinyal, atau app dibuka dari file (bukan link server).</div>';
@@ -1304,7 +1629,7 @@ function fetchMaster(unitArg){
 /* --- Membuat salinan file ini yang sudah berisi master item.
        Tim penerima tidak perlu import apa pun. --- */
 function exportSelf(){
-  all('master').then(function(ms){
+  itemTerbaruPerUnit().then(function(ms){
     if(!ms.length){ alert('Daftar item belum tersedia. Lakukan impor berkas SOH terlebih dahulu.'); return; }
     var payload = 'EMBEDDED_MASTERS = ' + JSON.stringify(ms).replace(/<\//g,'<\\/') + '; /*__EMBED_SLOT__*/';
     if(SELF_HTML.indexOf('/*__EMBED_SLOT__*/') < 0){ alert('Gagal: penanda embed tidak ditemukan.'); return; }
@@ -1312,16 +1637,16 @@ function exportSelf(){
     var mb = (out.length/1048576).toFixed(1);
     var per = ms.map(function(m){ return m.unit+' ('+m.items.length+' item)'; }).join(', ');
     dl(new Blob([out],{type:'text/html'}), 'SO_Plataran_'+ms[0].period.replace(/[^0-9]/g,'')+'.html');
-    alert('File dibuat: '+mb+' MB\nBerisi master: '+per+'\n\nBagikan file INI ke tim. Mereka cukup membuka, tanpa import.');
+    alert('File dibuat: '+mb+' MB\nBerisi daftar item (tanpa qty sistem dan harga): '+per+'\n\nBagikan file INI ke tim. Mereka cukup membuka, tanpa import.');
   });
 }
 /* --- Saat file dibuka: master bawaan otomatis dipasang bila belum ada --- */
 function loadEmbedded(){
   if(!EMBEDDED_MASTERS || !EMBEDDED_MASTERS.length) return Promise.resolve();
   var jobs = EMBEDDED_MASTERS.map(function(m){
-    return get('master', m.unit).then(function(ex){
-      if(ex && ex.period === m.period) return;   // sudah ada & periode sama -> biarkan
-      return put('master', {unit:m.unit, period:m.period, importedAt:new Date().toISOString(), items:m.items});
+    return get('meta', kItem(m.unit, m.period)).then(function(ex){
+      if(ex) return;                             // sudah ada & periode sama -> biarkan
+      return simpanMaster(m);
     });
   });
   return Promise.all(jobs);
@@ -1331,22 +1656,56 @@ function loadEmbedded(){
    BLOK 10B2 : TANDA TANGAN DI LAYAR (e-sign)
    Coretan disimpan sebagai gambar dan ikut dicetak di PDF.
    ===================================================================== */
-var SIG={};                                   /* {Petugas:dataURL, User:…, CC:…} */
+var SIG={};                                   /* {Petugas:{img,nama,at,sidik}, User:…, CC:…} */
+var PIHAK=['Petugas','User','CC'];
 var sigAktif=null, sigCtx=null, sigNulis=false;
 function sigKey(){ return 'sign|'+S.unit+'|'+S.period+'|'+S.store; }
-
-/* Memuat tanda tangan yang sudah pernah dibubuhkan pada sesi ini */
+/* Sidik isi hitungan. Tanda tangan menyimpan sidik saat dibubuhkan; bila angka atau
+   keterangan berubah sesudahnya, sidiknya berbeda dan tanda tangan gugur. */
+function sidik(){
+  return crc32(s2u8(JSON.stringify(Object.keys(S.counts).sort().map(function(a){
+    var c=S.counts[a]; return [a, c.n>0?c.qty:null, c.note||'']; }).filter(function(r){ return r[1]!==null || r[2]; })))).toString(16);
+}
+function namaDi(nm){ return document.getElementById('sg'+nm).value.trim(); }
+function simpanSig(){
+  var nama={}; PIHAK.forEach(function(nm){ nama[nm]=namaDi(nm); });
+  return put('meta', {key:sigKey(), sig:SIG, nama:nama}).catch(function(e){ galat('Tanda tangan TIDAK tersimpan ('+(e.message||e)+').'); });
+}
+/* Nama dan tanda tangan dimuat per unit, periode, dan store. */
 function muatSig(){
-  get('meta', sigKey()).then(function(o){
-    SIG = (o && o.sig) || {};
-    ['Petugas','User','CC'].forEach(tampilkanSig);
+  var kunci=sigKey();
+  SIG={}; PIHAK.forEach(function(nm){ document.getElementById('sg'+nm).value=''; tampilkanSig(nm); });
+  document.getElementById('sgPetugas').value = daftarPetugas() || S.user || '';
+  return get('meta', kunci).then(function(o){
+    if(kunci!==sigKey()) return;
+    var nama=(o&&o.nama)||{}; SIG=(o&&o.sig)||{};
+    PIHAK.forEach(function(nm){ if(nama[nm]) document.getElementById('sg'+nm).value=nama[nm]; });
+    var gugur=gugurkanSig();
+    PIHAK.forEach(tampilkanSig);
+    if(gugur.length){
+      document.getElementById('sigWarn').insertAdjacentHTML('beforeend',
+        '<div class="err" style="margin-top:8px"><b>Tanda tangan '+gugur.join(', ')+' gugur</b> karena angka atau keterangan berubah '+
+        'setelah ditandatangani. Mohon ditandatangani kembali.</div>');
+      return simpanSig();
+    }
   });
+}
+function gugurkanSig(){
+  var s=sidik(), g=[];
+  PIHAK.forEach(function(nm){ if(SIG[nm] && SIG[nm].sidik!==s){ delete SIG[nm]; g.push(nm==='CC'?'Cost Control':nm); } });
+  return g;
+}
+function namaUbah(nm){
+  if(SIG[nm] && SIG[nm].nama!==namaDi(nm)){ delete SIG[nm]; tampilkanSig(nm);
+    alert('Nama diubah, sehingga tanda tangan '+(nm==='CC'?'Cost Control':nm)+' perlu dibubuhkan kembali.'); }
+  simpanSig();
 }
 function tampilkanSig(nm){
   var box=document.getElementById('pv'+nm); if(!box) return;
-  box.innerHTML = SIG[nm] ? '<img src="'+SIG[nm]+'">' : 'Ketuk untuk membubuhkan tanda tangan';
+  box.innerHTML = SIG[nm] ? '<img src="'+SIG[nm].img+'">' : 'Ketuk untuk membubuhkan tanda tangan';
 }
 function openSig(nm){
+  if(!namaDi(nm)){ alert('Isi nama '+(nm==='CC'?'Cost Control':nm)+' terlebih dahulu sebelum menandatangani.'); return; }
   sigAktif=nm;
   document.getElementById('sigTitle').textContent='Tanda Tangan — '+(nm==='CC'?'Cost Control':nm);
   var m=document.getElementById('sigModal'); m.classList.remove('hide');
@@ -1359,7 +1718,7 @@ function openSig(nm){
     sigCtx.lineWidth=3; sigCtx.lineCap='round'; sigCtx.lineJoin='round'; sigCtx.strokeStyle='#111';
     if(SIG[nm]){ var im=new Image(); im.onload=function(){
       var sc=Math.min(cv.width/im.width, cv.height/im.height);
-      sigCtx.drawImage(im,0,0,im.width*sc,im.height*sc); }; im.src=SIG[nm]; }
+      sigCtx.drawImage(im,0,0,im.width*sc,im.height*sc); }; im.src=SIG[nm].img; }
   }, 40);
 }
 function closeSig(){ document.getElementById('sigModal').classList.add('hide'); sigAktif=null; }
@@ -1399,8 +1758,8 @@ function saveSig(){
   var cv=document.getElementById('sigBig');
   var hasil=pangkasSig(cv);
   if(!hasil){ alert('Tanda tangan belum dibubuhkan.'); return; }
-  SIG[sigAktif]=hasil;
-  put('meta', {key:sigKey(), sig:SIG});
+  SIG[sigAktif]={img:hasil, nama:namaDi(sigAktif), at:new Date().toISOString(), sidik:sidik()};
+  simpanSig();
   tampilkanSig(sigAktif);
   closeSig();
 }
@@ -1429,7 +1788,7 @@ function saveSig(){
    Isi PDF: 1) tabel hasil hitung  2) halaman tanda tangan  3) lampiran foto
    ===================================================================== */
 function pdfStr(s){                       /* teks aman untuk PDF */
-  s = String(s==null?'':s);
+  s = String(s==null?'':s).replace(/[\u2013\u2014]/g,'-').replace(/[\u2018\u2019]/g,"'").replace(/[\u201c\u201d]/g,'"').replace(/\u2022/g,'-');
   var o='';
   for(var i=0;i<s.length;i++){
     var c=s.charCodeAt(i);
@@ -1457,7 +1816,7 @@ function jpegSize(u8){                    /* baca lebar/tinggi dari byte JPEG */
   return {w:800,h:600};
 }
 function fmtq(v){ return (v===''||v===null||v===undefined) ? '-' : fmt(v); }
-function ket(r){ return r.status==='Belum dihitung' ? 'BELUM DIHITUNG' : (r.note||''); }
+function ket(r){ return r.status==='Belum dihitung' ? 'BELUM DIHITUNG'+(r.note?' - '+r.note:'') : (r.note||''); }
 function cut(s, max){                      /* potong teks agar muat di kolom */
   s = String(s==null?'':s);
   return s.length>max ? s.substring(0,max-1)+'.' : s;
@@ -1473,7 +1832,7 @@ function buildPdf(rows, meta){
       var d=(p.w&&p.h)?{w:p.w,h:p.h}:jpegSize(b);
       var r=rows.filter(function(x){ return x.art===a; })[0];
       photos.push({art:a, bytes:b, w:d.w, h:d.h,
-        cap:a+' - '+(r?r.desc:'')+'  |  Qty fisik: '+(r?fmt(r.qty)+' '+r.uom:'-')+
+        cap:a+' - '+(r?r.desc:'')+'  |  Qty fisik: '+(r&&r.qty!==''?fmt(r.qty)+' '+r.uom:'belum dihitung')+
             (n>1 ? '  |  Foto '+(i+1)+' dari '+n : '')});
     });
   });
@@ -1482,7 +1841,7 @@ function buildPdf(rows, meta){
   var signs=[];
   ['Petugas','User','CC'].forEach(function(nm){
     if(!SIG[nm]) return;
-    var b=b64ToU8(SIG[nm].split(',')[1]); var d=jpegSize(b);
+    var b=b64ToU8(SIG[nm].img.split(',')[1]); var d=jpegSize(b);
     signs.push({nama:nm, bytes:b, w:d.w, h:d.h});
   });
   var allImg = photos.concat(signs);
@@ -1516,28 +1875,20 @@ function buildPdf(rows, meta){
   /* Kolom "Store Asal" hanya dicetak bila memang ada item yang ditemukan di store
      berbeda. Bila tidak ada, ruangnya dipakai untuk Description dan Catatan. */
   var adaAsal = rows.some(function(r){ return r.homeStore; });
-  var COLS = adaAsal ? [
-    {t:'No',          x:M,     w:18,  a:'l'},
-    {t:'ArtNo',       x:M+22,  w:42,  a:'l'},
-    {t:'Description', x:M+68,  w:134, a:'l'},
-    {t:'Sat',         x:M+206, w:22,  a:'l'},
-    {t:'Fisik',       x:M+232, w:36,  a:'r'},
-    {t:'Sistem',      x:M+274, w:38,  a:'r'},
-    {t:'Selisih',     x:M+318, w:36,  a:'r'},
-    {t:'Store Asal',  x:M+362, w:70,  a:'l'},
-    {t:'Keterangan',  x:M+436, w:78,  a:'l'},
-    {t:'Foto',        x:M+518, w:21,  a:'l'}
-  ] : [
-    {t:'No',          x:M,     w:18,  a:'l'},
-    {t:'ArtNo',       x:M+22,  w:42,  a:'l'},
-    {t:'Description', x:M+68,  w:186, a:'l'},
-    {t:'Sat',         x:M+258, w:24,  a:'l'},
-    {t:'Fisik',       x:M+286, w:40,  a:'r'},
-    {t:'Sistem',      x:M+330, w:42,  a:'r'},
-    {t:'Selisih',     x:M+376, w:40,  a:'r'},
-    {t:'Keterangan',  x:M+422, w:94,  a:'l'},
-    {t:'Foto',        x:M+520, w:19,  a:'l'}
-  ];
+  /* Kolom Sistem dan Selisih hanya dicetak di perangkat yang memuat qty sistem
+     (Cost Control). Sisa lebar dipakai oleh Description. */
+  var tahu = !!S.qty;
+  var COLS=[ {t:'No', w:18, a:'l', f:function(r,no){ return String(no); }},
+    {t:'ArtNo', w:42, a:'l', f:function(r){ return r.art; }},
+    {t:'Description', w:0, a:'l', f:function(r){ return r.desc; }},
+    {t:'Sat', w:24, a:'l', f:function(r){ return r.uom; }},
+    {t:'Fisik', w:38, a:'r', f:function(r){ return fmtq(r.qty); }} ];
+  if(tahu) COLS.push({t:'Sistem', w:40, a:'r', f:function(r){ return fmtq(r.qtySys); }},
+                     {t:'Selisih', w:38, a:'r', f:function(r){ return fmtq(r.selisih); }});
+  if(adaAsal) COLS.push({t:'Store Asal', w:70, a:'l', f:function(r){ return r.homeStore||''; }});
+  COLS.push({t:'Keterangan', w:88, a:'l', f:ket}, {t:'Foto', w:19, a:'l', f:function(r){ return r.foto; }});
+  COLS[2].w = W-2*M - 4*(COLS.length-1) - COLS.reduce(function(a,c){ return a+c.w; },0);
+  COLS.reduce(function(x,c){ c.x=x; return x+c.w+4; }, M);
   var FS=7, CW=3.55;                       /* ukuran huruf tabel & perkiraan lebar per huruf */
   function cellText(c, val){
     var txt = cut(val, Math.floor(c.w/CW));
@@ -1549,18 +1900,14 @@ function buildPdf(rows, meta){
     var rs=pagesTbl[k], y=H-M, c='';
     c += T(M, y-4, 12, 'LAPORAN STOCK OPNAME', true); y-=15;
     c += T(M, y-4, 8, 'Unit: '+meta.unit+'   |   Store: '+meta.store); y-=10;
-    c += T(M, y-4, 8, 'Periode: '+meta.periodLabel+'   |   Dicetak: '+meta.tanggal); y-=6;
+    c += T(M, y-4, 8, 'Periode: '+meta.periodLabel+'   |   Dicetak: '+meta.tanggal); y-=10;
+    c += T(M, y-4, 8, cut('Dihitung oleh: '+meta.oleh+'   |   Waktu hitung: '+meta.waktu, 140)); y-=6;
     c += LINE(M, y, W-M, y, 1); y-=13;
     c += BOX(M, y-3.5, W-2*M, 13, 0.90);
     COLS.forEach(function(col){ var t=cellText(col, col.t); c += T(t.x, y, FS, t.s, true); });
     y-=14;
     rs.forEach(function(r, idx){
-      var v = adaAsal
-        ? [String(k*perPage+idx+1), r.art, r.desc, r.uom, fmtq(r.qty), fmt(r.qtySys), fmtq(r.selisih),
-           r.homeStore||'', ket(r), r.foto]
-        : [String(k*perPage+idx+1), r.art, r.desc, r.uom, fmtq(r.qty), fmt(r.qtySys), fmtq(r.selisih),
-           ket(r), r.foto];
-      COLS.forEach(function(col, ci){ var t=cellText(col, v[ci]); c += T(t.x, y, FS, t.s); });
+      COLS.forEach(function(col){ var t=cellText(col, col.f(r, k*perPage+idx+1)); c += T(t.x, y, FS, t.s); });
       c += LINE(M, y-3.5, W-M, y-3.5, 0.2);
       y-=13;
     });
@@ -1575,11 +1922,13 @@ function buildPdf(rows, meta){
     c += LINE(M, y, W-M, y, 1); y-=24;
     var info=[
       ['Jumlah item yang dihitung', String(rows.filter(function(r){return r.status!=='Belum dihitung';}).length)],
-      ['Item berselisih dengan catatan sistem', String(rows.filter(function(r){return r.selisih!=='' && Math.abs(r.selisih)>0.0001;}).length)],
+      ['Dihitung oleh', cut(meta.oleh, 70)],
+      ['Waktu hitung', meta.waktu],
+      ['Item berselisih dengan catatan sistem', S.qty ? String(rows.filter(function(r){return r.selisih!=='' && Math.abs(r.selisih)>0.0001;}).length) : 'dihitung oleh Cost Control'],
       ['Item milik store lain', String(rows.filter(function(r){return r.homeStore;}).length)],
       ['Item dengan bukti foto', String(rows.filter(function(r){return r.foto==='Y';}).length)],
-      ['Bersaldo di sistem, belum dihitung', String(rows.filter(function(r){return r.status==='Belum dihitung';}).length)],
-      ['Nilai persediaan fisik', 'Rp '+fmt(Math.round(rows.reduce(function(a,r){return a+(r.amount||0);},0)))]
+      ['Bersaldo di sistem, belum dihitung', String(rows.filter(function(r){return r.status==='Belum dihitung' && r.ada;}).length)],
+      ['Nilai persediaan fisik', rows.some(function(r){return r.price>0;}) ? 'Rp '+fmt(Math.round(rows.reduce(function(a,r){return a+(r.amount||0);},0))) : 'dihitung oleh Cost Control (tanpa harga di perangkat ini)']
     ];
     info.forEach(function(p){
       c += T(M, y, 8, p[0], true); c += T(M+210, y, 8, ': '+p[1]); y-=15;
@@ -1604,7 +1953,7 @@ function buildPdf(rows, meta){
       }
       c += LINE(x, y-72, x+lebar-20, y-72, 0.6);
       c += T(x, y-84, 8, kk.n ? '( '+kk.n+' )' : '(                              )');
-      c += T(x, y-98, 7, 'Tanggal: ...... / ...... / ..........');
+      c += T(x, y-98, 7, sg ? 'Ditandatangani: '+tglJam(SIG[kk.key].at) : 'Tanggal: ...... / ...... / ..........');
     });
     c += T(M, M-6, 7, 'Halaman '+(pagesTbl.length+1)+' dari '+nPages);
     return c;
@@ -1696,16 +2045,21 @@ function previewPdf(){
     '<div class="note" style="margin-top:8px">Laporan dibuka pada tab baru. Gunakan menu unduh atau bagikan '+
     'pada penampil PDF perangkat Anda untuk menyimpan berkas.</div>'+
     '<iframe src="'+PDFURL+'" style="width:100%;height:420px;border:1px solid #c6ced9;border-radius:8px;margin-top:6px"></iframe>'+
-    '<button class="btn btn2" onclick="window.open(PDFURL,\'_blank\')">Buka Kembali pada Tab Baru</button>';
+    '<button class="btn btn2" onclick="window.open(PDFURL,\'_blank\')">Buka Kembali pada Tab Baru</button>'+
+    '<button class="btn btn2" onclick="dl(pdfBlob(),\''+nama+'\')">Unduh Laporan PDF</button>';
 }
 function pdfBlob(){
+  if(gugurkanSig().length){ PIHAK.forEach(tampilkanSig); simpanSig();
+    alert('Angka berubah setelah ditandatangani. Tanda tangan perlu dibubuhkan kembali.'); return null; }
   var rows=collectLengkap();
   if(!rows.length){ alert('Belum terdapat data yang dapat dilaporkan.'); return null; }
   rows.sort(function(a,b){ return a.art<b.art?-1:1; });
+  var w=[]; rows.forEach(function(r){ if(r.mulai) w.push(r.mulai, r.akhir); }); w.sort();
   var meta={
+    oleh:daftarPetugas()||'-', waktu: w.length ? tglJam(w[0])+' s.d. '+tglJam(w[w.length-1]) : '-',
     unit:labelUnit(S.unit), store:S.store, period:S.period, periodLabel:periodLabel(S.period),
     tanggal:new Date().toLocaleDateString('id-ID',{day:'2-digit',month:'long',year:'numeric'}),
-    petugas:(document.getElementById('sgPetugas')||{}).value||S.user||'',
+    petugas:(document.getElementById('sgPetugas')||{}).value||'',
     user:(document.getElementById('sgUser')||{}).value||'',
     cc:(document.getElementById('sgCC')||{}).value||''
   };
@@ -1715,32 +2069,94 @@ function pdfBlob(){
 /* =====================================================================
    BLOK 11 : RESTORE / GABUNG
    ===================================================================== */
+var RENCANA=null;                             /* hasil pemeriksaan berkas, menunggu persetujuan */
 function doRestore(){
   var f=document.getElementById('resFile').files[0], box=document.getElementById('resResult');
+  RENCANA=null;
   if(!f){ box.innerHTML='<div class="err">Berkas belum dipilih.</div>'; return; }
   var rd=new FileReader();
   rd.onload=function(){
     var o; try{ o=JSON.parse(rd.result); }catch(e){ box.innerHTML='<div class="err">Berkas tidak dapat dibaca. Pastikan berkas .json yang dipilih benar.</div>'; return; }
-    var counts=o.counts||[], photos=o.photos||[], masters=o.masters||[];
-    var jobs=[], merged=0, added=0;
-    masters.forEach(function(m){ jobs.push(put('master', {unit:m.unit, period:m.period, importedAt:new Date().toISOString(), items:m.items})); });
-    all('counts').then(function(cur){
-      var map={}; cur.forEach(function(c){ map[c.key]=c; });
-      counts.forEach(function(c){
-        if(map[c.key]){ var e=map[c.key]; e.qty=Math.round((e.qty+c.qty)*10000)/10000; e.n=(e.n||0)+(c.n||0);
-          if(c.note && !e.note) e.note=c.note; jobs.push(put('counts', e)); merged++; }
-        else { jobs.push(put('counts', c)); added++; }
-      });
-      photos.forEach(function(p){ jobs.push(put('photos', p)); });
-      return Promise.all(jobs);
-    }).then(function(){
-      box.innerHTML='<div class="ok">Selesai. Item baru: <b>'+added+'</b>, item dijumlahkan: <b>'+merged+'</b>, foto: <b>'+photos.length+'</b>.'+
-        (masters.length?' Master unit: '+masters.length+'.':'')+'</div>';
-      if(S.unit) loadCounts().then(renderList);
-      refreshStorage();
-    });
+    if(o && o.type==='SO_PLATARAN_QTY'){ box.innerHTML='<div class="err">Ini berkas qty sistem. Muat melalui <b>Impor Daftar Item dari Berkas SOH</b>, bagian Muat Berkas Qty Sistem.</div>'; return; }
+    if(!o || (o.type!=='SO_PLATARAN' && o.type!=='SO_PLATARAN_ALL')){ box.innerHTML='<div class="err">Ini bukan berkas cadangan stock opname.</div>'; return; }
+    Promise.all([all('counts'), all('photos'), semuaItem()]).then(function(r){
+      RENCANA=rencanaGabung(o, r[0], r[1], r[2]);
+      box.innerHTML=rencanaHtml(RENCANA);
+    }).catch(function(e){ box.innerHTML='<div class="err">Berkas gagal diperiksa: '+esc(e.message||e)+'</div>'; });
   };
   rd.readAsText(f);
+}
+/* Membandingkan isi berkas dengan isi perangkat, tanpa mengubah apa pun. */
+function rencanaGabung(o, cur, foto, items){
+  var map={}, pk={}, r={baru:[], tambah:[], sama:[], ganda:[], foto:[], fotoSama:0, items:[], qty:o.qty||[], sesi:{}};
+  cur.forEach(function(c){ map[c.key]=lengkapi(c); });
+  (o.counts||[]).forEach(function(c){
+    c=hitungUlang(lengkapi(c)); r.sesi[c.unit+' / '+c.store+' / '+periodLabel(c.period)]=1;
+    var e=map[c.key], h=gabungCatatan(e, c, true), x={k:c.key, art:c.art, desc:c.desc||'', dari:c, lokal:e, hasil:h, lama:false};
+    if(!e){ r.baru.push(x); return; }
+    var sini={}, sana={}; e.log.forEach(function(z){ sini[z.id]=1; }); c.log.forEach(function(z){ sana[z.id]=1; });
+    x.bSini=aktif(e).filter(function(z){ return !sana[z.id]; });
+    x.bSana=aktif(c).filter(function(z){ return !sini[z.id]; });
+    if(x.bSini.length && x.bSana.length){ x.lama=x.bSana.concat(x.bSini).some(function(z){ return z.lama; }); r.ganda.push(x); }
+    else if(h.qty!==hitungUlang(e).qty || h.n!==e.n || (h.note||'')!==(e.note||'') || h.log.length!==e.log.length) r.tambah.push(x);
+    else r.sama.push(x);
+  });
+  foto.forEach(function(p){ pk[p.key]=1; });
+  (o.photos||[]).forEach(function(p){ if(pk[p.key]) r.fotoSama++; else r.foto.push(p); });
+  /* daftar item dari berkas hanya dipakai bila belum ada; tidak pernah menimpa */
+  var ik={}, nm={}; items.forEach(function(m){ ik[m.key]=1; });
+  (o.items||[]).concat((o.masters||[]).map(function(m){ var x=pisahMaster(m); if(x.qty) r.qty.push(x.qty); return x.item; }))
+    .forEach(function(m){ if(!ik[m.key]) r.items.push(m); });
+  items.concat(r.items).forEach(function(m){ m.items.forEach(function(i){ nm[i.art]=i.desc; }); });
+  r.ganda.forEach(function(x){ x.desc=x.desc||nm[x.art]||''; });
+  return r;
+}
+function jml(es){ return bulat(es.reduce(function(a,e){ return a+e.v; },0)); }
+function siapa(es){ var n={}; es.forEach(function(e){ n[e.by||'tanpa nama']=1; }); return Object.keys(n).join(', '); }
+function rencanaHtml(r){
+  var ada=r.baru.length+r.tambah.length+r.ganda.length+r.foto.length+r.items.length;
+  var h='<div class="note"><b>Isi berkas:</b> '+(Object.keys(r.sesi).map(esc).join('; ')||'tidak ada hitungan')+'</div>'+
+    '<table style="margin-top:8px"><tr><th>Item baru</th><td>'+r.baru.length+'</td></tr>'+
+    '<tr><th>Item bertambah atau dikoreksi</th><td>'+r.tambah.length+'</td></tr>'+
+    '<tr><th>Item sudah pernah masuk (dilewati)</th><td>'+r.sama.length+'</td></tr>'+
+    '<tr><th>Item dihitung di dua tempat</th><td>'+(r.ganda.length?'<b style="color:#b3401a">'+r.ganda.length+'</b>':'0')+'</td></tr>'+
+    '<tr><th>Foto baru</th><td>'+r.foto.length+(r.fotoSama?' ('+r.fotoSama+' sudah ada)':'')+'</td></tr></table>';
+  if(!ada) return h+'<div class="ok" style="margin-top:8px"><b>Tidak ada yang perlu digabungkan.</b> Seluruh isi berkas ini sudah ada di perangkat, jumlah tidak berubah.</div>';
+  if(r.ganda.length){
+    h+='<div class="warn" style="margin-top:8px"><b>Item berikut dihitung di dua tempat.</b> Bila barangnya memang berada di dua lokasi, jumlahkan. '+
+      'Bila barang yang sama terhitung dua kali, jangan dijumlahkan.</div>'+
+      '<div style="overflow-x:auto"><table style="margin-top:8px"><tr><th>Item</th><th>Di perangkat ini</th><th>Dari berkas</th><th>Bila dijumlahkan</th></tr>'+
+      r.ganda.map(function(x){
+        var a=jml(x.bSini), b=jml(x.bSana);
+        return '<tr><td>'+esc(x.art)+'<br>'+esc(x.desc)+'<br><span class="meta">'+esc(x.dari.store)+'</span></td><td>'+fmt(a)+'<br><span class="meta">'+esc(siapa(x.bSini))+'</span></td>'+
+          '<td>'+fmt(b)+'<br><span class="meta">'+esc(siapa(x.bSana))+'</span></td><td><b>'+fmt(x.hasil.qty)+'</b>'+
+          (a===b?'<br><b style="color:#b3401a">angka sama persis</b>':'')+
+          (x.lama?'<br><b style="color:#b3401a">berkas versi lama, periksa</b>':'')+'</td></tr>'; }).join('')+'</table></div>'+
+      '<button class="btn" onclick="jalankanGabung(true)">Gabungkan, item di atas dijumlahkan</button>'+
+      '<button class="btn btn2" onclick="jalankanGabung(false)">Gabungkan, item di atas tetap memakai angka perangkat ini</button>';
+  } else h+='<button class="btn" onclick="jalankanGabung(true)">Gabungkan</button>';
+  return h+'<button class="btn btn2" onclick="RENCANA=null;document.getElementById(\'resResult\').innerHTML=\'\'">Batal</button>';
+}
+/* Ditulis dalam satu transaksi: seluruhnya masuk, atau tidak sama sekali. */
+function jalankanGabung(jumlahkan){
+  var r=RENCANA, box=document.getElementById('resResult'); if(!r) return;
+  RENCANA=null;
+  var pakai=r.baru.concat(r.tambah, jumlahkan?r.ganda:[]);
+  tulis(['counts','photos','meta'], function(t){
+    var st=t.objectStore('counts');
+    pakai.forEach(function(x){ var q=st.get(x.k); q.onsuccess=function(){ st.put(gabungCatatan(q.result, x.dari, true)); }; });
+    r.foto.forEach(function(p){ t.objectStore('photos').put(p); });
+    r.items.forEach(function(m){ t.objectStore('meta').put(m); });
+    r.qty.forEach(function(q){ var g=t.objectStore('meta').get(q.key); g.onsuccess=function(){ if(!g.result) t.objectStore('meta').put(q); }; });
+  }).then(function(){
+    box.innerHTML='<div class="ok"><b>Selesai digabungkan.</b><br>Item baru: <b>'+r.baru.length+'</b><br>Item bertambah atau dikoreksi: <b>'+r.tambah.length+
+      '</b><br>Item sudah pernah masuk, tidak dijumlahkan lagi: <b>'+r.sama.length+'</b><br>Item dihitung di dua tempat: <b>'+r.ganda.length+'</b>'+
+      (r.ganda.length?(jumlahkan?' (dijumlahkan)':' (tidak dijumlahkan, memakai angka perangkat ini)'):'')+'<br>Foto baru: <b>'+r.foto.length+'</b></div>'+
+      (r.ganda.length?'<div class="note" style="margin-top:6px">Untuk memeriksa atau membatalkan salah satu hitungan, buka item tersebut lalu tekan <b>riwayat</b>: '+
+        r.ganda.map(function(x){ return esc(x.art); }).join(', ')+'</div>':'');
+    if(S.unit) loadCounts().then(renderList);
+    refreshStorage();
+  }).catch(function(e){ box.innerHTML='<div class="err"><b>Penggabungan gagal, tidak ada data yang berubah</b> ('+esc(e.message||e.name||e)+').</div>'; });
 }
 function refreshStorage(){
   var box=document.getElementById('storageBox');
@@ -1764,6 +2180,7 @@ function wipeSession(){
     var jobs=[];
     r[0].forEach(function(c){ if(c.unit===S.unit&&c.store===S.store&&c.period===S.period) jobs.push(del('counts', c.key)); });
     r[1].forEach(function(p){ if(p.unit===S.unit&&p.store===S.store&&p.period===S.period) jobs.push(del('photos', p.key)); });
+    jobs.push(del('meta', sigKey()));
     return Promise.all(jobs);
   }).then(function(){ S.counts={}; S.photos={}; refreshStorage(); alert('Data sesi telah dihapus.'); });
 }
@@ -1775,8 +2192,11 @@ function wipeSession(){
 if('serviceWorker' in navigator && location.protocol.indexOf('http')===0){
   navigator.serviceWorker.register('sw.js').catch(function(e){ console.log('SW gagal:', e); });
 }
+/* Meminta peramban tidak membersihkan data hitung secara otomatis. Boleh ditolak
+   peramban, sehingga pencadangan tetap diperlukan. */
+if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function(){});
 ctxCheck(); fillUnitSelects(); fillPeriods();
-dbOpen().then(loadEmbedded).then(function(){ refreshHome(); }).catch(function(e){
+dbOpen().then(pindahMasterLama).then(loadEmbedded).then(function(){ refreshHome(); }).catch(function(e){
   document.getElementById('ctxWarn').innerHTML =
     '<b>Penyimpanan peramban tidak dapat diakses ('+e+').</b> Data perhitungan tidak akan tersimpan. '+
     'Pastikan berkas dibuka langsung melalui peramban dan tidak dalam mode penyamaran.';

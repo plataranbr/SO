@@ -8,7 +8,7 @@
    (v1 -> v2 -> v3 ...). Kalau tidak dinaikkan, alat petugas akan
    tetap memakai versi lama yang tersimpan.
    ============================================================ */
-var CACHE = 'so-plataran-v20';
+var CACHE = 'so-plataran-v21';
 var ASSETS = ['./', './index.html', './manifest.json'];
 
 /* Saat pertama dipasang: simpan file app ke cache */
@@ -19,7 +19,7 @@ self.addEventListener('install', function(e){
 /* Saat versi baru aktif: hapus cache versi lama */
 self.addEventListener('activate', function(e){
   e.waitUntil(caches.keys().then(function(ks){
-    return Promise.all(ks.map(function(k){ if(k!==CACHE) return caches.delete(k); }));
+    return Promise.all(ks.map(function(k){ if(k!==CACHE && k.indexOf('so-plataran-')===0) return caches.delete(k);   /* jangan sentuh cache app lain */ }));
   }).then(function(){ return self.clients.claim(); }));
 });
 
@@ -33,8 +33,11 @@ self.addEventListener('fetch', function(e){
   if(e.request.url.indexOf('/master/') >= 0) return;
   e.respondWith(
     fetch(e.request).then(function(res){
-      var copy = res.clone();
-      caches.open(CACHE).then(function(c){ c.put(e.request, copy); });
+      /* halaman galat (mis. 404/503) tidak boleh menggantikan app yang tersimpan */
+      if(res.ok){
+        var copy = res.clone();
+        caches.open(CACHE).then(function(c){ c.put(e.request, copy); });
+      }
       return res;
     }).catch(function(){
       return caches.match(e.request).then(function(hit){
