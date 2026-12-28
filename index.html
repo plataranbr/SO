@@ -909,7 +909,7 @@ function cekTag(u){                         /* no-store: jawaban "belum ada" yan
 function unitTersediaDiServer(){
   if(location.protocol.indexOf('http')!==0) return Promise.resolve([]);
   return Promise.all(kodeUnit().map(function(u){
-    return cekTag(u);
+    return paling(cekTag(u), BATAS_PERIKSA).catch(function(){ return null; });
   })).then(function(a){ return a.filter(Boolean); });
 }
 function openPick(){
@@ -949,26 +949,31 @@ function siapPakai(m){
   return '<div class="ok">Daftar item '+m.unit+' periode <b>'+periodLabel(m.period)+'</b> siap ('+m.items.length+' item). Mulai sini app bisa dipakai tanpa internet.</div>';
 }
 function pastikanMaster(unit){
-  var info=document.getElementById('pickInfo');
+  var info=document.getElementById('pickInfo'), ke=muatKe;
+  /* pemeriksaan bisa selesai setelah petugas berganti unit atau sudah mulai menghitung */
+  function basi(){ return ke!==muatKe || document.getElementById('scPick').classList.contains('hide'); }
   return itemUnit(unit).then(function(ms){
+    if(basi()) return ms[0];
     var m=ms[0], tagServer = S.serverUnits ? S.serverUnits[unit] : undefined;
     if(m && (!tagServer || ms.some(function(x){ return x.tag===tagServer; }))) return m;
     if(m){
       /* Penanda server ikut berubah setiap kali ada unit mana pun yang tayang, jadi isinya yang dibandingkan. */
       info.innerHTML='<div class="note">Memeriksa daftar item '+unit+' di server…</div>';
       return paling(isiServer(unit), BATAS_PERIKSA).then(function(o){
+        if(basi()) return m;
         info.innerHTML='';
         if(!o) return m;
         var sama=ms.filter(function(x){ return samaDenganServer(x,o); })[0];
         if(sama) return tandaiKirim(sama, {tag:tagServer}).then(function(){ return m; }, function(){ return m; });
-        var baru=unpackMaster(o), impor=m.soh && !m.tag;
-        if(impor && baru.period<m.period) return m;
+        var baru=unpackMaster(o), impor=!m.tag;     /* daftar dari server selalu membawa tag */
+        if(impor && (baru.period<m.period || (m.kirim && Date.now()-new Date(m.kirim)<1800000))) return m;
         if(!confirm((impor ? 'Daftar item '+unit+' di server berbeda dengan hasil impor SOH di perangkat ini.' : 'Cost Control sudah mengunggah daftar item '+unit+' versi lebih baru.')+
             '\n\nDi server: '+periodLabel(baru.period)+', '+baru.items.length+' item\nDi perangkat ini: '+periodLabel(m.period)+', '+m.items.length+' item\n\n'+
             'Pakai yang dari server?\nHitungan yang sudah ada tidak berubah dan tetap dapat dilanjutkan.')) return m;
         baru.tag=tagServer;
         return simpanMaster(baru).then(function(x){ info.innerHTML=siapPakai(x); return x; });
       }).catch(function(e){
+        if(basi()) return m;
         info.innerHTML='<div class="warn">Tidak bisa memeriksa pembaruan dari server ('+esc(e.message||e)+'). '+
           'Memakai daftar tersimpan periode <b>'+periodLabel(m.period)+'</b>.</div>';
         return m;
@@ -1002,6 +1007,7 @@ function fillStores(){
   var u=document.getElementById('pickUnit').value, ke=++muatKe;
   var selStore=document.getElementById('pickStore');
   siapMulai(false);
+  document.getElementById('pickInfo').innerHTML='';
   selStore.innerHTML='<option value="">memuat…</option>';
   if(!u) return;
   pastikanMaster(u).then(function(m){
@@ -1849,6 +1855,7 @@ function tanyaKirim(m, j){
   if(a.indexOf('ganti')>=0) b.push('Di server sudah ada '+pl+' ('+j.nLama+' item) dengan isi berbeda, mungkin dari kiriman orang lain. Isi itu akan diganti.');
   if(a.indexOf('sedikit')>=0) b.push('ITEM BERKURANG BANYAK: dari '+j.nLama+' menjadi '+n+'. Pastikan berkas SOH lengkap.');
   if(a.indexOf('store')>=0) b.push('STORE HILANG dibanding yang ada di server: '+(j.hilang||[]).join(', ')+'.');
+  if(a.indexOf('susut')>=0) b.push('ITEM STORE INI BERKURANG BANYAK: '+(j.susut||[]).join(', ')+'.');
   if(a.indexOf('beda')>=0) b.push('KEMUNGKINAN SALAH UNIT: hanya '+j.cocok+'% item di server yang ada di daftar ini.');
   return 'Kirim ke HP petugas?\n\nUnit: '+u+'\nPeriode: '+p+'\nJumlah: '+n+' item\n\n- '+b.join('\n- ');
 }

@@ -47,7 +47,7 @@ function doGet() { return jawab_({ ok: true, pesan: 'Layanan kirim daftar item a
 
 function doPost(e) {
   try { return jawab_(kerjakan_(JSON.parse(e.postData.contents))); }
-  catch (x) { return jawab_({ ok: false, pesan: 'Layanan gagal memproses: ' + (x && x.message || x) }); }
+  catch (x) { return jawab_({ ok: false, takPasti: true, pesan: 'Layanan gagal memproses: ' + (x && x.message || x) }); }
 }
 function jawab_(o) {
   o.layanan = 'so-kirim';          /* penanda supaya aplikasi mengenali layanan yang benar */
@@ -146,17 +146,20 @@ function perbandingan_(baru, lama, ada) {
   var h = { alasan: [], n: baru.d.length };
   if (!ada) { h.alasan.push('baru'); return h; }
   var isi = lama && (lama.d || lama.i);
-  if (!Array.isArray(isi) || !isi.length) { h.alasan.push('rusak'); return h; }
+  if (!Array.isArray(isi) || !isi.length || !isi.every(Array.isArray)) { h.alasan.push('rusak'); return h; }
   h.pLama = String(lama.p || ''); h.nLama = isi.length;
   if (h.pLama > baru.p) h.alasan.push('mundur');
   else if (h.pLama === baru.p) h.alasan.push('ganti');
   if (h.n < 0.9 * h.nLama) h.alasan.push('sedikit');
   /* Berkas SOH yang terpotong biasanya kehilangan store secara utuh. */
-  var st = {}, hilang = {};
-  baru.d.forEach(function (r) { st[rapi_(baru.st[r[4]])] = 1; });
-  isi.forEach(function (r) { var n = (lama.st || [])[r[4]]; if (n && !st[rapi_(n)]) hilang[n] = 1; });
-  h.hilang = Object.keys(hilang).sort().slice(0, 30);
+  var st = {}, dulu = {};
+  baru.d.forEach(function (r) { var n = rapi_(baru.st[r[4]]); st[n] = (st[n] || 0) + 1; });
+  isi.forEach(function (r) { var n = (lama.st || [])[r[4]]; if (n) dulu[n] = (dulu[n] || 0) + 1; });
+  h.hilang = Object.keys(dulu).filter(function (n) { return !st[rapi_(n)]; }).sort().slice(0, 30);
   if (h.hilang.length) h.alasan.push('store');
+  h.susut = Object.keys(dulu).filter(function (n) { var k = st[rapi_(n)]; return k && dulu[n] >= 20 && k < 0.7 * dulu[n]; })
+    .sort().map(function (n) { return n + ' (' + dulu[n] + ' menjadi ' + st[rapi_(n)] + ')'; }).slice(0, 30);
+  if (h.susut.length) h.alasan.push('susut');
   /* Nomor artikel banyak yang sama antar unit, jadi yang dicocokkan nomor beserta namanya. */
   var punya = {}, cocok = 0;
   baru.d.forEach(function (r) { punya[r[0] + '|' + r[1].trim()] = 1; });
