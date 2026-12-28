@@ -112,7 +112,8 @@ th{background:#eef2f7}
     <h3 style="margin-top:0">Menu Cost Control</h3>
     <div class="note">Digunakan pada saat penyiapan data bulanan, bukan pada saat perhitungan berlangsung di store.</div>
     <button class="btn btn2" onclick="go('scImport')">Impor Daftar Item dari Berkas SOH</button>
-    <button class="btn btn2" onclick="exportMasterJson()">Buat Berkas Daftar Item untuk Diunggah ke Server</button>
+    <button class="btn btn2" onclick="go('scKirim')">Kirim Daftar Item ke HP Petugas</button>
+    <button class="btn btn2" onclick="exportMasterJson()">Buat Berkas Daftar Item (cadangan bila pengiriman gagal)</button>
     <button class="btn btn2" onclick="exportQtyJson()">Buat Berkas Qty Sistem (simpan sendiri, jangan diunggah)</button>
     <button class="btn btn2" onclick="go('scFetch')">Perbarui Daftar Item dari Server</button>
     <button class="btn btn2" onclick="go('scBackup')">Cadangkan, Pulihkan, dan Gabungkan Data</button>
@@ -130,8 +131,8 @@ th{background:#eef2f7}
     <h2>Impor Daftar Item dari Berkas SOH</h2>
     <div class="note">Dikerjakan oleh <b>Cost Control</b>, satu kali sebelum perhitungan dimulai.
       Format yang didukung: <b>.txt</b> untuk VHP desktop dan <b>.csv</b> untuk VHP cloud (TSBK, TPI, TSD).
-      Berkas diproses sepenuhnya di perangkat ini dan tidak dikirimkan ke pihak mana pun.
-      Qty sistem dan harga hanya tersimpan di perangkat ini, tidak ikut ke daftar item petugas.</div>
+      Setelah diproses, <b>daftar item</b> dikirim ke server supaya terbaca di HP petugas (bila pengiriman sudah disiapkan).
+      Berkas SOH, <b>qty sistem, dan harga tetap di perangkat ini</b> dan tidak pernah dikirim.</div>
 
     <label>Unit</label>
     <select id="impUnit"></select>
@@ -154,6 +155,29 @@ th{background:#eef2f7}
     <input type="file" id="qtyFile" accept=".json,application/json" style="margin-top:8px">
     <button class="btn btn2" onclick="muatQty()">Muat Qty Sistem</button>
     <div id="qtyResult" style="margin-top:10px"></div>
+  </div>
+</div>
+
+<!-- ============ LAYAR 1C : KIRIM DAFTAR ITEM KE SERVER ============ -->
+<div id="scKirim" class="hide">
+  <div class="card">
+    <h2>Kirim Daftar Item ke HP Petugas</h2>
+    <div class="note">Yang dikirim hanya daftar item (nomor, nama, satuan, store, kategori, dan penanda ada saldo).
+      Qty sistem dan harga tidak ikut. Setelah impor SOH, pengiriman berjalan sendiri; layar ini untuk memeriksa atau mengulang.</div>
+    <div id="kirimDaftar" style="margin-top:10px"></div>
+    <div id="kirimHasil" style="margin-top:10px"></div>
+    <button class="btn btn2" onclick="go('scHome')">Kembali</button>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Pengaturan Pengiriman</h3>
+    <div id="setelInfo" class="note">—</div>
+    <label>Alamat Layanan (dari Apps Script)</label>
+    <input type="text" id="setelUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+    <label>Kode Kirim</label>
+    <input type="text" id="setelKode" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="note" style="margin-top:6px">Isi hanya di laptop Cost Control. Jangan memasukkan kunci GitHub di sini.</div>
+    <button class="btn" onclick="simpanSetel()">Simpan dan Uji Sambungan</button>
+    <button class="btn btn2" onclick="hapusSetel()">Hapus Pengaturan dari Perangkat Ini</button>
   </div>
 </div>
 
@@ -467,7 +491,7 @@ function csvRows(text){
   for(var i=0;i<text.length;i++){
     var ch=text[i];
     if(q){ if(ch==='"'){ if(text[i+1]==='"'){cur+='"';i++;} else q=false; } else cur+=ch; }
-    else { if(ch==='"') q=true;
+    else { if(ch==='"' && !cur.trim()) q=true;      /* tanda inci di tengah nama (1/2") bukan pembuka kutipan */
       else if(ch===','){ row.push(cur); cur=''; }
       else if(ch==='\n'){ row.push(cur); rows.push(row); row=[]; cur=''; }
       else if(ch!=='\r') cur+=ch; }
@@ -594,6 +618,7 @@ function pisahMaster(m, dariSOH){
 }
 function simpanMaster(m, dariSOH){
   var x=pisahMaster(m, dariSOH);
+  if(dariSOH) x.item.soh=1;                    /* diimpor di perangkat ini; tidak ikut ke cadangan dan salinan mandiri */
   return tulis('meta', function(t){
     t.objectStore('meta').put(x.item); if(x.qty) t.objectStore('meta').put(x.qty);
   }).then(function(){ return rapikanMaster(m.unit, m.period); }).then(function(){ return x.item; });
@@ -683,13 +708,14 @@ var S = { unit:null, store:null, user:'', period:'', master:[], items:[], counts
 
 function go(id){
   if(S.unit) simpanKetikan();
-  ['scHome','scImport','scFetch','scPick','scMain','scDone','scBackup'].forEach(function(x){
+  ['scHome','scImport','scKirim','scFetch','scPick','scMain','scDone','scBackup'].forEach(function(x){
     document.getElementById(x).classList.add('hide'); });
   document.getElementById(id).classList.remove('hide');
   window.scrollTo(0,0);
   if(id==='scHome') refreshHome();
   if(id==='scFetch') document.getElementById('fetchUnit').innerHTML = UNITS.map(function(u){ return '<option value="'+u.k+'">'+labelUnit(u.k)+'</option>'; }).join('');
   if(id==='scBackup') refreshStorage();
+  if(id==='scKirim') bukaKirim();
 }
 
 /* --- deteksi lingkungan: peringatkan kalau dibuka di dalam claude.ai --- */
@@ -786,7 +812,7 @@ function doImport(){
       'Pastikan file adalah Stock Onhand List dari VHP (.txt desktop atau .csv cloud).</div>'; return; }
     var byGrup={}, byStore={}, nPartial=0;
     items.forEach(function(i){ byGrup[i.grup]=(byGrup[i.grup]||0)+1; byStore[i.store]=(byStore[i.store]||0)+1; if(i.partial) nPartial++; });
-    simpanMaster({unit:unit, period:period, items:items}, true).then(function(){
+    simpanMaster({unit:unit, period:period, items:items}, true).then(function(m){
       var h='<div class="ok"><b>Berhasil.</b> '+items.length+' baris item tersimpan untuk <b>'+unit+'</b> periode '+period+'.</div>';
       h+='<h3>Per kategori</h3><table><tr><th>Kategori</th><th>Item</th></tr>';
       Object.keys(byGrup).sort().forEach(function(k){ h+='<tr><td>'+k+'</td><td>'+byGrup[k]+'</td></tr>'; });
@@ -795,9 +821,9 @@ function doImport(){
       h+='</table>';
       if(nPartial) h+='<div class="warn" style="margin-top:10px"><b>'+nPartial+' item tercetak terpotong di file VHP</b> '+
         '(hanya ArtNo + nama, tanpa harga). Item tetap bisa dihitung, tetapi Harga = 0 sehingga nilainya harus dilengkapi manual di Excel.</div>';
-      h+='<div class="note" style="margin-top:10px">Langkah berikutnya: <b>Buat Berkas Daftar Item</b> untuk diunggah ke folder <b>master/</b>. '+
-        'Qty sistem tetap di perangkat ini dan dipakai untuk menghitung selisih.</div>';
-      box.innerHTML=h;
+      /* hasil pengiriman ditaruh paling atas supaya tidak terlewat di bawah tabel */
+      box.innerHTML='<div id="impKirim" style="margin-bottom:10px"></div>'+h;
+      return kirimItem(m, document.getElementById('impKirim'));
     }).catch(function(e){ box.innerHTML='<div class="err">Daftar item gagal disimpan: '+esc(e.message||e)+'</div>'; });
   };
   rd.readAsText(f, 'ISO-8859-1');
@@ -861,7 +887,9 @@ function refreshHome(){
            (lama?'⚠️ ':'✅ ')+'<b>'+esc(labelUnit(m.unit))+'</b><br>periode <b>'+periodLabel(m.period)+'</b>, '+
            m.items.length+' item'+(lama?'<br><span style="color:#b3401a;font-size:12px">'+
            'Periode ini bukan bulan berjalan. Pastikan Cost Control telah memperbarui daftar item.</span>':
-           '<br><span style="color:#0d8f4f;font-size:12px">Siap digunakan tanpa jaringan</span>')+'</div>';
+           '<br><span style="color:#0d8f4f;font-size:12px">Siap digunakan tanpa jaringan</span>'+
+           (m.soh && !m.tag ? '<br><span style="color:#b3401a;font-size:12px">Hasil impor di perangkat ini, belum dipastikan ada di HP petugas. '+
+             '<a href="javascript:void(0)" onclick="go(\'scKirim\')">Periksa</a></span>' : ''))+'</div>';
     });
     box.innerHTML=h;
   });
@@ -873,12 +901,15 @@ function refreshHome(){
 /* Daftar unit diambil dari SERVER: hanya unit yang masternya sudah diunggah
    Cost Control yang muncul. Bila tidak ada sinyal, dipakai daftar yang sudah
    tersimpan di alat ini. */
+function cekTag(u){                         /* no-store: jawaban "belum ada" yang tersimpan di HP bisa menutupi unit baru */
+  return fetch('master/'+u+'.json?t='+Date.now(), {method:'HEAD', cache:'no-store'})
+    .then(function(r){ return r.ok ? {unit:u, tag:(r.headers.get('ETag')||r.headers.get('Last-Modified')||'')} : null; })
+    .catch(function(){ return null; });
+}
 function unitTersediaDiServer(){
   if(location.protocol.indexOf('http')!==0) return Promise.resolve([]);
   return Promise.all(kodeUnit().map(function(u){
-    return fetch('master/'+u+'.json', {method:'HEAD'})
-      .then(function(r){ return r.ok ? {unit:u, tag:(r.headers.get('ETag')||r.headers.get('Last-Modified')||'')} : null; })
-      .catch(function(){ return null; });
+    return paling(cekTag(u), BATAS_PERIKSA).catch(function(){ return null; });
   })).then(function(a){ return a.filter(Boolean); });
 }
 function openPick(){
@@ -910,23 +941,49 @@ function openPick(){
 }
 /* Pastikan master unit tersedia: unduh bila belum ada, atau bila server lebih baru.
    Daftar item bulan baru disimpan berdampingan dengan bulan sebelumnya. */
+var BATAS_PERIKSA=8000;
+function paling(janji, ms){                    /* sinyal lemah tidak boleh menahan petugas memulai */
+  return Promise.race([janji, new Promise(function(_,x){ setTimeout(function(){ x(new Error('sinyal lemah')); }, ms); })]);
+}
+function siapPakai(m){
+  return '<div class="ok">Daftar item '+m.unit+' periode <b>'+periodLabel(m.period)+'</b> siap ('+m.items.length+' item). Mulai sini app bisa dipakai tanpa internet.</div>';
+}
 function pastikanMaster(unit){
-  var info=document.getElementById('pickInfo');
+  var info=document.getElementById('pickInfo'), ke=muatKe;
+  /* pemeriksaan bisa selesai setelah petugas berganti unit atau sudah mulai menghitung */
+  function basi(){ return ke!==muatKe || document.getElementById('scPick').classList.contains('hide'); }
   return itemUnit(unit).then(function(ms){
+    if(basi()) return ms[0];
     var m=ms[0], tagServer = S.serverUnits ? S.serverUnits[unit] : undefined;
     if(m && (!tagServer || ms.some(function(x){ return x.tag===tagServer; }))) return m;
     if(m){
-      if(!confirm('Cost Control sudah mengunggah daftar item '+unit+' versi lebih baru.\n\n'+
-                  'Perbarui sekarang? (perlu sinyal)\nHitungan yang sudah ada tidak berubah dan tetap dapat dilanjutkan.')) return m;
+      /* Penanda server ikut berubah setiap kali ada unit mana pun yang tayang, jadi isinya yang dibandingkan. */
+      info.innerHTML='<div class="note">Memeriksa daftar item '+unit+' di server…</div>';
+      return paling(isiServer(unit), BATAS_PERIKSA).then(function(o){
+        if(basi()) return m;
+        info.innerHTML='';
+        if(!o) return m;
+        var sama=ms.filter(function(x){ return samaDenganServer(x,o); })[0];
+        if(sama) return tandaiKirim(sama, {tag:tagServer}).then(function(){ return m; }, function(){ return m; });
+        var baru=unpackMaster(o), impor=!m.tag;     /* daftar dari server selalu membawa tag */
+        if(impor && (baru.period<m.period || (m.kirim && Date.now()-new Date(m.kirim)<1800000))) return m;
+        if(!confirm((impor ? 'Daftar item '+unit+' di server berbeda dengan hasil impor SOH di perangkat ini.' : 'Cost Control sudah mengunggah daftar item '+unit+' versi lebih baru.')+
+            '\n\nDi server: '+periodLabel(baru.period)+', '+baru.items.length+' item\nDi perangkat ini: '+periodLabel(m.period)+', '+m.items.length+' item\n\n'+
+            'Pakai yang dari server?\nHitungan yang sudah ada tidak berubah dan tetap dapat dilanjutkan.')) return m;
+        baru.tag=tagServer;
+        return simpanMaster(baru).then(function(x){ info.innerHTML=siapPakai(x); return x; });
+      }).catch(function(e){
+        if(basi()) return m;
+        info.innerHTML='<div class="warn">Tidak bisa memeriksa pembaruan dari server ('+esc(e.message||e)+'). '+
+          'Memakai daftar tersimpan periode <b>'+periodLabel(m.period)+'</b>.</div>';
+        return m;
+      });
     }
     info.innerHTML='<div class="note">Mengunduh daftar item '+unit+'…</div>';
     return unduhMaster(unit, tagServer).then(function(baru){
-      info.innerHTML='<div class="ok">Daftar item '+unit+' periode <b>'+periodLabel(baru.period)+
-        '</b> siap ('+baru.items.length+' item). Mulai sini app bisa dipakai tanpa internet.</div>';
+      info.innerHTML=siapPakai(baru);
       return baru;
     }).catch(function(e){
-      if(m){ info.innerHTML='<div class="warn">Tidak bisa memperbarui dari server ('+esc(e.message)+'). '+
-        'Memakai daftar tersimpan periode <b>'+periodLabel(m.period)+'</b>.</div>'; return m; }
       info.innerHTML='<div class="err">Gagal mengunduh daftar item '+unit+' ('+esc(e.message)+').<br>'+
         'Lakukan saat ada sinyal, atau minta Cost Control mengunggah masternya.</div>';
       return null;
@@ -950,6 +1007,7 @@ function fillStores(){
   var u=document.getElementById('pickUnit').value, ke=++muatKe;
   var selStore=document.getElementById('pickStore');
   siapMulai(false);
+  document.getElementById('pickInfo').innerHTML='';
   selStore.innerHTML='<option value="">memuat…</option>';
   if(!u) return;
   pastikanMaster(u).then(function(m){
@@ -1070,7 +1128,7 @@ function buildChips(){
   }).join('');
   var s=['ALL'].concat(Object.keys(ss).sort());
   document.getElementById('chipSec').innerHTML = s.map(function(x){
-    return '<div class="chip'+(S.sec===x?' on':'')+'" onclick="setSec(\''+x.replace(/'/g,"\\'")+'\')">'+(x==='ALL'?'Semua sub':x)+'</div>';
+    return '<div class="chip'+(S.sec===x?' on':'')+'" onclick="setSec(\''+esc(x.replace(/\\/g,'\\\\').replace(/'/g,"\\'"))+'\')">'+(x==='ALL'?'Semua sub':esc(x))+'</div>';
   }).join('');
 }
 function setGrup(x){ S.grup=x; S.limit=60; buildChips(); renderList(); }
@@ -1570,7 +1628,8 @@ function exportJson(){
 }
 function exportAllJson(){
   antrean.then(function(){ return Promise.all([all('counts'), all('photos'), semuaItem(), metaAwalan('qty|')]); }).then(function(r){
-    var obj={type:'SO_PLATARAN_ALL', v:2, counts:r[0], photos:r[1], items:r[2], qty:r[3]};
+    var obj={type:'SO_PLATARAN_ALL', v:2, counts:r[0], photos:r[1], qty:r[3],
+      items:r[2].map(function(m){ m=Object.assign({}, m); delete m.soh; delete m.kirim; return m; })};
     dl(new Blob([JSON.stringify(obj)],{type:'application/json'}), 'BACKUP_SEMUA_'+new Date().toISOString().slice(0,10)+'.json');
   });
 }
@@ -1593,10 +1652,11 @@ var GRUPS = ['Food','Beverage','Material','FG'];
 
 function packMaster(m){
   var st=[], sc=[], si={}, ci={}, rows=[];
+  function b(s){ return String(s==null?'':s).replace(/[<\u0000-\u001f\u007f-\u009f]/g,' '); }   /* layanan kirim menolak karakter ini */
   m.items.forEach(function(it){
-    if(si[it.store]===undefined){ si[it.store]=st.length; st.push(it.store); }
-    if(ci[it.section]===undefined){ ci[it.section]=sc.length; sc.push(it.section); }
-    rows.push([it.art, it.desc, it.uom, it.ada?1:0, si[it.store], ci[it.section], GRUPS.indexOf(it.grup)]);
+    if(si[it.store]===undefined){ si[it.store]=st.length; st.push(b(it.store)); }
+    if(ci[it.section]===undefined){ ci[it.section]=sc.length; sc.push(b(it.section)); }
+    rows.push([it.art, b(it.desc), b(it.uom), it.ada?1:0, si[it.store], ci[it.section], GRUPS.indexOf(it.grup)]);
   });
   return {v:2, unit:m.unit, p:m.period, noPrice:true, noQty:true, st:st, sc:sc, d:rows};
 }
@@ -1680,6 +1740,231 @@ function fetchMaster(unitArg){
       'Kemungkinan: belum di-upload Cost Control, tidak ada sinyal, atau app dibuka dari file (bukan link server).</div>';
     return null;
   });
+}
+
+/* =====================================================================
+   BLOK 10C : KIRIM DAFTAR ITEM KE SERVER
+   Aplikasi -> layanan Apps Script (server/KirimItem.gs) -> master/<UNIT>.json di GitHub.
+   Kunci GitHub hanya ada di Apps Script. Laptop Cost Control menyimpan alamat layanan dan
+   kode kirim di meta 'kirim'; keduanya tidak ikut ke cadangan maupun salinan mandiri.
+   Yang dikirim selalu hasil packMaster(), yaitu tanpa qty sistem dan harga.
+   ===================================================================== */
+var JEDA_TAYANG=10000, KALI_TAYANG=36, BATAS_TUNGGU=120000;
+var sedangKirim=false, pantauKe=0;
+function kotak(jenis, isi){ return '<div class="'+jenis+'">'+isi+'</div>'; }
+function namaDaftar(m){ return '<b>'+esc(m.unit)+'</b> periode <b>'+periodLabel(m.period)+'</b>'; }
+var CARA_MANUAL='Cara lain: <b>Menu Cost Control</b> → <b>Buat Berkas Daftar Item</b>, lalu unggah berkas unit ini ke folder <b>master</b> di GitHub.';
+
+function panggilLayanan(setel, isi){
+  var batal=window.AbortController ? new AbortController() : null, habis=false;
+  var jam=setTimeout(function(){ habis=true; if(batal) batal.abort(); }, BATAS_TUNGGU);
+  isi.kode=setel.kode;
+  return fetch(setel.url, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
+      body:JSON.stringify(isi), signal:batal?batal.signal:undefined})
+    .then(function(r){ return r.text(); })
+    .then(function(t){ clearTimeout(jam);
+      var o=null; try{ o=JSON.parse(t); }catch(e){}
+      if(!o || typeof o.ok!=='boolean' || o.layanan!=='so-kirim') throw {jawabanAneh:true};
+      return o;
+    }, function(){ clearTimeout(jam); throw {putus:true, habis:habis}; });
+}
+/* Mencatat status kirim pada daftar item, kecuali daftar itu sudah diganti impor yang lebih baru. */
+function tandaiKirim(m, ubah){
+  return tulis('meta', function(t){
+    var st=t.objectStore('meta'), g=st.get(kItem(m.unit,m.period));
+    g.onsuccess=function(){ var x=g.result; if(!x || x.importedAt!==m.importedAt) return;
+      Object.keys(ubah).forEach(function(k){ x[k]=ubah[k]; m[k]=ubah[k]; }); st.put(x); };
+  });
+}
+/* Isi yang benar-benar dibaca HP petugas saat ini. */
+function isiServer(unit){
+  return fetch('master/'+unit+'.json?t='+Date.now(), {cache:'no-store'}).then(function(r){
+    if(r.status===404) return null;
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    return r.json();
+  });
+}
+function samaDenganServer(m, o){
+  try{ return !!o && JSON.stringify(packMaster(unpackMaster(o)))===JSON.stringify(packMaster(m)); }catch(e){ return false; }
+}
+function tandaiTayang(m){
+  /* tag server disimpan supaya perangkat ini tidak menawarkan pembaruan atas kirimannya sendiri */
+  return cekTag(m.unit).then(function(x){ return tandaiKirim(m, {tag:x?x.tag:'', kirim:m.kirim||new Date().toISOString()}); });
+}
+
+function kirimItem(m, box, setuju){
+  if(sedangKirim){ box.innerHTML=kotak('warn',namaDaftar(m)+' belum dikirim karena masih ada pengiriman lain. Tunggu sampai selesai, lalu kirim dari <b>Menu Cost Control</b> → <b>Kirim Daftar Item ke HP Petugas</b>.'); return Promise.resolve(false); }
+  sedangKirim=true; pantauKe++;
+  function selesai(){ sedangKirim=false; }
+  var h=kirimSekarang(m, box, setuju); h.then(selesai, selesai);
+  return h.then(function(terkirim){ if(terkirim) pantauTayang(m, box, pantauKe); return terkirim; });
+}
+function kirimSekarang(m, box, setuju){
+  return get('meta','kirim').then(function(setel){
+    if(!setel){
+      box.innerHTML=kotak('warn','<b>Baru tersimpan di perangkat ini, belum ada di HP petugas.</b><br>Pengiriman otomatis belum disiapkan di perangkat ini. '+
+        '<a href="javascript:void(0)" onclick="go(\'scKirim\')">Siapkan sekarang</a> (sekali saja).<br>'+CARA_MANUAL);
+      return false;
+    }
+    if(navigator.onLine===false){
+      box.innerHTML=kotak('warn','<b>Belum terkirim karena tidak ada internet.</b> '+namaDaftar(m)+' tersimpan di perangkat ini. '+
+        'Setelah tersambung, buka <b>Menu Cost Control</b> → <b>Kirim Daftar Item ke HP Petugas</b>.');
+      return false;
+    }
+    box.innerHTML=kotak('note','Mengirim '+namaDaftar(m)+' ('+m.items.length+' item)… Jangan tutup halaman ini.');
+    var isi={aksi:'kirim', unit:m.unit, isi:packMaster(m)};
+    if(setuju!==undefined){ isi.paksa=true; isi.sha=setuju; }
+    return panggilLayanan(setel, isi).then(function(j){
+      if(j.ok && (j.unit!==m.unit || j.n!==m.items.length)) throw {jawabanAneh:true};
+      if(j.ok){
+        return tandaiKirim(m, {kirim:new Date().toISOString(), tag:''}).catch(function(){}).then(function(){
+          Object.defineProperty(m, 'pesanKunci', {value:pesanHabis(j.habis), configurable:true});
+          box.innerHTML=kotak('ok', j.sama ? 'Isi '+namaDaftar(m)+' di GitHub sudah sama. Memeriksa apakah HP sudah bisa memuatnya…'
+            : '<b>Sudah masuk GitHub.</b> '+namaDaftar(m)+', '+m.items.length+' item. Menunggu tayang di HP, biasanya beberapa menit…')+m.pesanKunci;
+          return true; });
+      }
+      if(j.takPasti) throw {putus:true, pesan:j.pesan};
+      if(j.perluSetuju){
+        if(!confirm(tanyaKirim(m, j))){
+          box.innerHTML=kotak('warn','<b>Tidak dikirim.</b> Yang ada di HP petugas tidak berubah. '+namaDaftar(m)+' tetap tersimpan di perangkat ini.');
+          return false;
+        }
+        return kirimSekarang(m, box, String(j.sha||''));
+      }
+      box.innerHTML=kotak('err','<b>Belum terkirim.</b> '+esc(j.pesan||'Layanan menolak tanpa keterangan.')+
+        (j.salahKode?' Perbaiki di <b>Pengaturan Pengiriman</b>.':'')+'<br>'+CARA_MANUAL);
+      return false;
+    });
+  }).catch(function(e){
+    /* Tanpa jawaban yang sah tidak diketahui apakah daftar sudah masuk, jadi jangan disebut gagal. */
+    var takPasti = e && (e.putus || e.jawabanAneh);
+    box.innerHTML = takPasti
+      ? kotak('err','<b>Belum pasti terkirim.</b> '+(e.pesan ? esc(e.pesan) : e.jawabanAneh ? 'Jawaban layanan tidak dikenali.' : e.habis ? 'Layanan terlalu lama menjawab.' : 'Sambungan terputus sebelum ada jawaban.')+
+        ' Daftar item mungkin sudah masuk, mungkin belum. Kirim sekali lagi dari <b>Menu Cost Control</b> → <b>Kirim Daftar Item ke HP Petugas</b>; mengulang tidak membuat data ganda.'+
+        (e.jawabanAneh?' Bila berulang, periksa alamat layanan dan deployment Apps Script.':''))
+      : kotak('err','<b>Belum terkirim.</b> '+esc(e && (e.message||e.name)||e)+'<br>'+CARA_MANUAL);
+    return false;
+  });
+}
+function tanyaKirim(m, j){
+  var u=labelUnit(m.unit), p=periodLabel(m.period), n=j.n, a=j.alasan||[], b=[];
+  var pl=/^\d{4}-\d{2}$/.test(j.pLama||'') ? periodLabel(j.pLama) : 'periode tidak dikenal';
+  if(a.indexOf('baru')>=0) b.push('Unit ini belum pernah ada di server. Pastikan unitnya benar dan store-nya lengkap: '+packMaster(m).st.join(', ')+'.');
+  if(a.indexOf('rusak')>=0) b.push('Berkas unit ini di server tidak terbaca dan akan diganti.');
+  if(a.indexOf('mundur')>=0) b.push('PERIODE MUNDUR: di server sudah '+pl+', yang akan dikirim '+p+'.');
+  if(a.indexOf('ganti')>=0) b.push('Di server sudah ada '+pl+' ('+j.nLama+' item) dengan isi berbeda, mungkin dari kiriman orang lain. Isi itu akan diganti.');
+  if(a.indexOf('sedikit')>=0) b.push('ITEM BERKURANG BANYAK: dari '+j.nLama+' menjadi '+n+'. Pastikan berkas SOH lengkap.');
+  if(a.indexOf('store')>=0) b.push('STORE HILANG dibanding yang ada di server: '+(j.hilang||[]).join(', ')+'.');
+  if(a.indexOf('susut')>=0) b.push('ITEM STORE INI BERKURANG BANYAK: '+(j.susut||[]).join(', ')+'.');
+  if(a.indexOf('beda')>=0) b.push('KEMUNGKINAN SALAH UNIT: hanya '+j.cocok+'% item di server yang ada di daftar ini.');
+  return 'Kirim ke HP petugas?\n\nUnit: '+u+'\nPeriode: '+p+'\nJumlah: '+n+' item\n\n- '+b.join('\n- ');
+}
+function pesanHabis(tgl){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(tgl||'')) return '';
+  var hari=Math.floor((new Date(tgl+'T00:00:00')-new Date())/86400000);
+  return hari>21 ? '' : kotak('warn','Kunci GitHub berlaku sampai <b>'+esc(tgl.split('-').reverse().join('/'))+'</b>. Buat kunci baru sebelum tanggal itu, lalu ganti isi GITHUB_TOKEN di Apps Script.');
+}
+/* Menunggu sampai isi yang dibaca HP sama dengan yang dikirim. */
+function pantauTayang(m, box, ke){
+  if(location.protocol.indexOf('http')!==0) return;
+  var sisa=KALI_TAYANG, takTerbaca=false;
+  (function cek(){
+    if(ke!==pantauKe) return;
+    isiServer(m.unit).then(function(o){ takTerbaca=false; return samaDenganServer(m,o); }, function(){ takTerbaca=true; return false; }).then(function(ya){
+      if(ke!==pantauKe) return;
+      if(ya) return tandaiTayang(m).catch(function(){}).then(function(){
+        if(ke!==pantauKe) return;
+        box.innerHTML=kotak('ok','<b>Sudah bisa dimuat di HP.</b> '+namaDaftar(m)+', '+m.items.length+' item.<br>'+
+          'Di HP, saat ada sinyal: <b>Mulai Perhitungan</b> → pilih unit '+esc(m.unit)+'.')+(m.pesanKunci||'');
+        if(!document.getElementById('scKirim').classList.contains('hide')) daftarKirim();
+      });
+      if(--sisa<=0){
+        box.innerHTML=kotak('warn',(takTerbaca ? '<b>Sudah masuk GitHub, tetapi belum bisa dipastikan tayang di HP</b> karena server tidak dapat diperiksa. '
+            : '<b>Sudah masuk GitHub, tetapi belum tayang di HP.</b> ')+namaDaftar(m)+
+          '. Beberapa menit lagi, periksa di layar <b>Kirim Daftar Item ke HP Petugas</b>.')+(m.pesanKunci||'');
+        return;
+      }
+      setTimeout(cek, JEDA_TAYANG);
+    });
+  })();
+}
+
+function bukaKirim(){
+  document.getElementById('kirimHasil').innerHTML='';
+  daftarKirim();
+  get('meta','kirim').then(function(s){
+    document.getElementById('setelUrl').value = s ? s.url : '';
+    document.getElementById('setelKode').value = '';
+    document.getElementById('setelKode').placeholder = s ? 'Sudah tersimpan. Isi hanya bila berganti.' : 'Dari fungsi siapkan di Apps Script';
+    document.getElementById('setelInfo').innerHTML = s ? 'Pengiriman sudah disiapkan di perangkat ini.' : 'Pengiriman belum disiapkan di perangkat ini.';
+  });
+}
+var daftarKe=0;
+function daftarKirim(){
+  var box=document.getElementById('kirimDaftar'), ke=++daftarKe;
+  return itemTerbaruPerUnit().then(function(ms){
+    if(!ms.length){ box.innerHTML=kotak('note','Belum ada daftar item di perangkat ini. Lakukan impor berkas SOH terlebih dahulu.'); return; }
+    if(!box.innerHTML) box.innerHTML=kotak('note','Membandingkan dengan yang ada di HP petugas…');
+    return Promise.all(ms.map(function(m){
+      return isiServer(m.unit).then(function(o){ return {m:m, o:o}; }, function(){ return {m:m, galat:true}; });
+    })).then(function(r){
+      if(ke!==daftarKe) return;
+      box.innerHTML=r.map(function(x){
+        var m=x.m, o=x.o, dariSini=!m.tag || !!m.kirim, ket, tombol=false;
+        if(x.galat){ ket='⚠️ Server tidak dapat diperiksa. Periksa internet.'; tombol=dariSini; }
+        else if(samaDenganServer(m,o)){ ket='✅ Sama dengan yang ada di HP petugas'; if(!m.tag) tandaiTayang(m).catch(function(){}); }
+        else if(m.kirim && !m.tag && Date.now()-new Date(m.kirim)<1800000){ ket='⏳ Sudah masuk GitHub '+tglJam(m.kirim)+', belum tayang di HP'; tombol=true; }
+        else if(!o){ ket='⚠️ <b>Belum ada di HP petugas</b>'; tombol=true; }
+        else {
+          var p=/^\d{4}-\d{2}$/.test(o.p||'')?o.p:'';
+          ket = p>m.period ? 'Di HP petugas sudah lebih baru ('+periodLabel(p)+')'
+              : p===m.period ? '⚠️ Periode sama, tetapi isinya berbeda dengan yang ada di HP petugas'
+              : '⚠️ Di HP petugas masih '+(p?periodLabel(p):'daftar lama');
+          tombol = dariSini && p<=m.period;
+        }
+        return '<div style="padding:8px 0;border-bottom:1px solid #eef2f7"><b>'+esc(labelUnit(m.unit))+'</b><br>'+periodLabel(m.period)+', '+m.items.length+
+          ' item<br><span style="font-size:12px">'+ket+'</span>'+
+          (tombol && kodeUnit().indexOf(m.unit)>=0 ? '<br><button class="btn-ok btn-sm" style="margin-top:6px" onclick="kirimDariDaftar(\''+m.unit+'\')">Kirim '+m.unit+'</button>' : '')+'</div>';
+      }).join('');
+    });
+  }).catch(function(e){ box.innerHTML=kotak('err','Daftar gagal dibuka: '+esc(e.message||e)); });
+}
+function kirimDariDaftar(unit){
+  return itemTerbaruPerUnit().then(function(ms){
+    var m=ms.filter(function(x){ return x.unit===unit; })[0]; if(!m) return;
+    var box=document.getElementById('kirimHasil');
+    return kirimItem(m, box).then(function(y){ box.scrollIntoView({block:'center'}); if(y) daftarKirim(); });
+  });
+}
+function simpanSetel(){
+  var box=document.getElementById('setelInfo');
+  var url=document.getElementById('setelUrl').value.trim(), kode=document.getElementById('setelKode').value.trim();
+  if(/^(ghp_|github_pat_)/.test(kode) || /(ghp_|github_pat_)/.test(url)){
+    document.getElementById('setelKode').value=''; document.getElementById('setelUrl').value='';
+    box.innerHTML=kotak('err','Itu kunci GitHub, bukan kode kirim, dan tidak disimpan di sini. Kunci GitHub hanya diisi di Apps Script.'); return Promise.resolve(false); }
+  if(!/^https:\/\/script\.google\.com\/(a\/macros\/[\w.\-]+|macros)\/s\/[\w\-]+\/exec$/.test(url)){
+    box.innerHTML=kotak('err','Alamat layanan harus diawali https://script.google.com/macros/s/ dan diakhiri /exec.'); return Promise.resolve(false); }
+  return get('meta','kirim').then(function(lama){
+    if(!kode && lama) kode=lama.kode;
+    if(!kode){ box.innerHTML=kotak('err','Kode kirim belum diisi.'); return false; }
+    var s={key:'kirim', url:url, kode:kode};
+    box.innerHTML=kotak('note','Menguji sambungan…');
+    return panggilLayanan(s, {aksi:'cek'}).then(function(j){
+      if(!j.ok){ box.innerHTML=kotak('err','Belum disimpan. '+esc(j.pesan||'Layanan menolak.')); return false; }
+      return put('meta', s).then(function(){
+        document.getElementById('setelKode').value='';
+        document.getElementById('setelKode').placeholder='Sudah tersimpan. Isi hanya bila berganti.';
+        box.innerHTML=kotak('ok','<b>Sambungan berhasil dan tersimpan.</b> Mulai sekarang daftar item terkirim sendiri setelah impor SOH.')+pesanHabis(j.habis);
+        return true; });
+    });
+  }).catch(function(e){
+    box.innerHTML=kotak('err','Belum disimpan. '+(e && e.putus ? 'Tidak ada jawaban dari layanan. Periksa internet, alamatnya, dan pastikan deployment memakai <b>Who has access: Anyone</b>.'
+      : e && e.jawabanAneh ? 'Alamat itu menjawab, tetapi bukan dari layanan kirim daftar item.' : esc(e && (e.message||e.name)||e)));
+    return false; });
+}
+function hapusSetel(){
+  if(!confirm('Hapus pengaturan pengiriman dari perangkat ini? Daftar item dan hitungan tidak ikut terhapus.')) return;
+  return del('meta','kirim').then(bukaKirim);
 }
 
 /* --- Membuat salinan file ini yang sudah berisi master item.
