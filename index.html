@@ -545,7 +545,8 @@ function tulis(stores, kerja){
   }); }
   /* Sambungan ke penyimpanan dapat diputus sistem saat app lama di latar belakang. */
   return sekali().catch(function(e){
-    if(e && e.name==='InvalidStateError') return dbOpen().then(sekali);
+    if(e && e.name==='InvalidStateError') return Promise.race([dbOpen(), new Promise(function(_,rej){
+      setTimeout(function(){ rej(new Error('penyimpanan tidak merespons')); }, 8000); })]).then(sekali);
     throw e;
   });
 }
@@ -559,9 +560,9 @@ function metaAwalan(p){ return new Promise(function(res,rej){ var out=[], r=tx('
   r.onsuccess=function(e){ var c=e.target.result; if(c){ out.push(c.value); c.continue(); } else res(out); }; r.onerror=function(){rej(r.error)}; }); }
 
 /* Peringatan gagal simpan: tetap terlihat di atas layar sampai ditutup. */
-function galat(pesan){
+function galat(pesan, tanpaSaran){
   var g=document.getElementById('galat');
-  g.innerHTML='<b>'+esc(pesan)+'</b><br>Catat angkanya, lalu tutup dan buka kembali aplikasi. Bila masih gagal, kosongkan ruang di HP. Hitungan lain tetap tersimpan. '+
+  g.innerHTML='<b>'+esc(pesan)+'</b><br>'+(tanpaSaran?'':'Catat angkanya, lalu tutup dan buka kembali aplikasi. Bila masih gagal, kosongkan ruang di HP. Hitungan lain tetap tersimpan. ')+
     '<button class="btn2 btn-sm" onclick="document.getElementById(\'galat\').classList.add(\'hide\')">Tutup</button>';
   g.classList.remove('hide');
   alert(pesan);
@@ -613,7 +614,9 @@ function rapikanMaster(u, jaga){
 function pindahMasterLama(){
   return all('master').then(function(ms){
     return ms.reduce(function(p,m){ return p.then(function(){ return get('meta', kItem(m.unit,m.period)); })
-      .then(function(ada){ return ada ? null : simpanMaster(m); })
+      .then(function(ada){
+        if(!ada) return simpanMaster(m);
+        var q=pisahMaster(m).qty; return q ? put('meta', q) : null; })
       .then(function(){ return del('master', m.unit); }); }, Promise.resolve());
   });
 }
@@ -660,13 +663,14 @@ function gabungCatatan(a, b, gabungNote){
   o.desc=n.desc||o.desc; o.uom=n.uom||o.uom;
   return hitungUlang(o);
 }
-/* Membaca lalu menulis dalam satu transaksi, sehingga dua tab atau jendela yang
-   terbuka bersamaan tidak saling menimpa. */
-function simpanCatatan(c){
+/* Menerapkan SATU perubahan pada catatan yang ada di penyimpanan, dalam satu transaksi.
+   Yang ditulis hanya perubahan itu sendiri, bukan salinan isi layar, sehingga dua tab tidak
+   saling menimpa dan angka lain yang belum tersimpan tidak ikut terbawa. */
+function simpanPerubahan(dasar, ubah){
   var hasil;
   return tulis('counts', function(t){
-    var st=t.objectStore('counts'), r=st.get(c.key);
-    r.onsuccess=function(){ hasil=gabungCatatan(r.result, c); st.put(hasil); };
+    var st=t.objectStore('counts'), r=st.get(dasar.key);
+    r.onsuccess=function(){ hasil=lengkapi(r.result||salin(dasar)); ubah(hasil); hitungUlang(hasil); st.put(hasil); };
   }).then(function(){ return hasil; });
 }
 function terhitung(art){ var c=S.counts[art]; return !!(c && c.n>0); }
@@ -674,7 +678,7 @@ function terhitung(art){ var c=S.counts[art]; return !!(c && c.n>0); }
 /* =====================================================================
    BLOK 5 : STATE APLIKASI
    ===================================================================== */
-var S = { unit:null, store:null, user:'', period:'', master:[], items:[], counts:{}, photos:{},
+var S = { unit:null, store:null, user:'', period:'', master:[], items:[], counts:{}, pasti:{}, photos:{},
           grup:'ALL', sec:'ALL', mode:0, limit:60, cross:true, serverUnits:null, qty:null, metaCross:{}, crossList:[] };
 
 function go(id){
@@ -981,7 +985,7 @@ function bukaSesi(unit, period, store, nama){
     var m=r[0];
     if(!m){
       alert('Daftar item untuk '+unit+' / '+store+' tidak ditemukan. Pilih ulang unit dan store.'); throw new Error('sesi batal'); }
-    S.unit=unit; S.period=period; S.store=store; S.user=nama;
+    S.unit=unit; S.period=period; S.store=store; S.user=nama; S.counts={}; S.pasti={}; S.photos={};
     S.master = m.items;
     S.qty    = r[1] ? r[1].q : null;           /* null = perangkat petugas, qty sistem tidak diketahui */
     S.items  = m.items.filter(function(i){ return i.store===S.store; });
@@ -1022,13 +1026,25 @@ function harga(art, store){ if(!S.qty) return 0;
    tidak ikut terbawa saat master bulan baru dipasang. */
 function ck(art){ return S.unit+'|'+S.period+'|'+S.store+'|'+art; }
 function loadCounts(){
-  var u=S.unit, p=S.period, st=S.store, hit={}, ft={};
+  var u=S.unit, p=S.period, st=S.store, ke, ft={};
   function cocok(x){ return x.unit===u && x.store===st && x.period===p; }
-  return antrean.then(function(){ return Promise.all([all('counts'), all('photos')]); }).then(function(r){
-    r[0].filter(cocok).forEach(function(c){ hit[c.art]=hitungUlang(lengkapi(c)); });
-    r[1].filter(cocok).forEach(function(f){ (ft[f.art]=ft[f.art]||[]).push(f); });
+  function sesiIni(){ return S.unit===u && S.period===p && S.store===st; }
+  function muatHitungan(){
+    ke=tulisKe;
+    return all('counts').then(function(cs){
+      if(!sesiIni()) return;
+      if(ke!==tulisKe) return muatHitungan();  /* ada yang tersimpan selagi membaca: baca ulang */
+      var hit={}; cs.filter(cocok).forEach(function(c){ hit[c.art]=hitungUlang(lengkapi(c)); });
+      S.pasti=hit; S.counts={}; S.photos=ft;
+      Object.keys(hit).forEach(function(a){ S.counts[a]=salin(hit[a]); });
+      tunda.forEach(function(x){ if(cocok(x.dasar)) tampilkan(x.dasar.art); });
+    });
+  }
+  /* foto dibaca lebih dulu karena paling lama */
+  return antrean.then(function(){ return all('photos'); }).then(function(r){
+    r.filter(cocok).forEach(function(f){ (ft[f.art]=ft[f.art]||[]).push(f); });
     Object.keys(ft).forEach(function(a){ ft[a].sort(function(x,y){ return (x.urut||0)-(y.urut||0); }); });
-    if(S.unit===u && S.period===p && S.store===st){ S.counts=hit; S.photos=ft; }
+    return muatHitungan();
   });
 }
 
@@ -1185,21 +1201,30 @@ function catatanBaru(art){
   return {key:ck(art), unit:S.unit, period:S.period, store:S.store, art:art, desc:m.desc||'', uom:m.uom||'',
           qty:0, n:0, note:'', user:S.user, log:[]};
 }
-/* Menulis perubahan satu item. Layar diperbarui dulu; bila perangkat gagal menyimpan,
-   layar dikembalikan ke keadaan sebelumnya dan petugas diberi tahu. */
-var antrean=Promise.resolve();                /* penyimpanan dikerjakan satu per satu, berurutan */
+/* Layar = catatan yang pasti tersimpan (S.pasti) + perubahan yang masih menunggu giliran (tunda).
+   Bila satu perubahan gagal disimpan, hanya perubahan itu yang dicabut dari layar. */
+var antrean=Promise.resolve(), tunda=[], tulisKe=0;
+function tampilkan(art){
+  var k=ck(art), p=tunda.filter(function(x){ return x.key===k; }), c=S.pasti[art] ? salin(S.pasti[art]) : null;
+  p.forEach(function(x){ c=c||salin(x.dasar); x.ubah(c); });
+  if(c) S.counts[art]=hitungUlang(c); else delete S.counts[art];
+  refreshRow(art);
+}
 function ubahCatatan(art, ubah, pesanGagal){
-  var c = S.counts[art] ? salin(S.counts[art]) : catatanBaru(art), batal=ubah(c), sesi=ck(art);
-  c.user=S.user; S.counts[art]=hitungUlang(c); refreshRow(art);
-  antrean=antrean.then(function(){
-    /* isi diambil saat gilirannya tiba, sehingga angka yang gagal tersimpan sebelumnya tidak ikut */
-    return simpanCatatan(ck(art)===sesi && S.counts[art] ? salin(S.counts[art]) : c);
-  }).then(function(h){
-    if(ck(art)!==sesi) return;                 /* sesi sudah berganti */
-    S.counts[art]=gabungCatatan(S.counts[art], h); refreshRow(art);
+  var x={key:ck(art), dasar:catatanBaru(art), ubah:ubah};
+  function selesai(){ tunda.splice(tunda.indexOf(x),1); return ck(art)===x.key; }     /* false = sesi sudah berganti */
+  tunda.push(x); tampilkan(art);
+  antrean=antrean.then(function(){ return simpanPerubahan(x.dasar, ubah); }).then(function(h){
+    tulisKe++;
+    if(!selesai()) return;
+    var lama=S.pasti[art], ada={}; h.log.forEach(function(e){ ada[e.id]=1; });
+    S.pasti[art]=h; tampilkan(art);
+    if(lama && lama.log.some(function(e){ return !ada[e.id]; }))
+      galat('Jumlah item '+art+' diubah oleh aplikasi versi lama yang masih terbuka di tab atau jendela lain. Yang tersimpan sekarang '+
+        fmt(h.qty)+'. Tutup tab lain, lalu periksa jumlah item ini.', true);
   }).catch(function(e){
-    if(ck(art)===sesi && S.counts[art]){
-      batal(S.counts[art]); hitungUlang(S.counts[art]); refreshRow(art);
+    if(selesai()){
+      tampilkan(art);
       /* ringkasan yang terlanjur tampil memuat angka yang gagal disimpan */
       if(!document.getElementById('scDone').classList.contains('hide')){ go('scMain'); renderList(); }
     }
@@ -1220,11 +1245,8 @@ function addQty(art, lanjut){
   if(bulat((c?c.qty:0)+v)<0){ alert('Jumlah '+nm+' tidak boleh kurang dari nol. Angka '+teks+' BELUM tercatat.'); el.value=''; return false; }
   var nx = lanjut ? itemSetelah(art) : null;
   el.value='';
-  var id=idBaru();
-  ubahCatatan(art, function(c){
-    c.log.push({id:id, v:v, at:new Date().toISOString(), by:S.user});
-    return function(c){ c.log=c.log.filter(function(e){ return e.id!==id; }); };
-  }, 'Hitungan '+fmt(v)+' untuk '+nm);
+  var e={id:idBaru(), v:v, at:new Date().toISOString(), by:S.user};
+  ubahCatatan(art, function(c){ c.user=e.by; c.log.push(salin(e)); }, 'Hitungan '+fmt(v)+' untuk '+nm);
   if(nx){ var n=document.getElementById('in_'+nx); if(n){ n.focus(); if(n.scrollIntoView) n.scrollIntoView({block:'center'}); } }
   return true;
 }
@@ -1236,20 +1258,17 @@ function simpanKetikan(){
 }
 function resetQty(art){
   if(!confirm('Batalkan seluruh hasil perhitungan untuk item '+art+'?\nItem kembali berstatus belum dihitung, dan riwayatnya tetap tercatat.')) return;
-  batalkan(art, function(){ return true; });
+  batalkan(art, aktif(S.counts[art]).map(function(e){ return e.id; }));
 }
-function batalEntri(art, id){ id=decodeURIComponent(id); batalkan(art, function(e){ return e.id===id; }); }
-function batalkan(art, pilih){
-  var x={at:new Date().toISOString(), by:S.user}, kena={};
-  ubahCatatan(art, function(c){
-    c.log.forEach(function(e){ if(!e.x && pilih(e)){ e.x=x; kena[e.id]=1; } });
-    return function(c){ c.log.forEach(function(e){ if(kena[e.id]) delete e.x; }); };
-  }, 'Pembatalan hitungan item '+art);
+function batalEntri(art, id){ batalkan(art, [decodeURIComponent(id)]); }
+function batalkan(art, ids){
+  var x={at:new Date().toISOString(), by:S.user};
+  ubahCatatan(art, function(c){ c.log.forEach(function(e){ if(!e.x && ids.indexOf(e.id)>=0) e.x=x; }); }, 'Pembatalan hitungan item '+art);
 }
 /* Keterangan tidak mengubah status hitung: item tetap "belum dihitung" sampai ada angka. */
 function setNote(art, val){
-  var lama=(S.counts[art]||{}).note||'';
-  ubahCatatan(art, function(c){ c.note=val; c.noteAt=new Date().toISOString(); c.noteBy=S.user; return function(c){ c.note=lama; }; }, 'Keterangan item '+art);
+  var at=new Date().toISOString(), by=S.user;
+  ubahCatatan(art, function(c){ c.note=val; c.noteAt=at; c.noteBy=by; }, 'Keterangan item '+art);
 }
 
 /* --- foto: kompres 800px / JPEG 0.6, maksimal 2 per item --- */
@@ -2113,7 +2132,7 @@ function doRestore(){
 /* Membandingkan isi berkas dengan isi perangkat, tanpa mengubah apa pun. */
 function rencanaGabung(o, cur, foto, items){
   var map={}, pk={}, r={baru:[], tambah:[], sama:[], ganda:[], foto:[], fotoSama:0, items:[], qty:o.qty||[], sesi:{}};
-  cur.forEach(function(c){ map[c.key]=lengkapi(c); });
+  cur.forEach(function(c){ map[c.key]=hitungUlang(lengkapi(c)); });
   (o.counts||[]).forEach(function(c){
     c=hitungUlang(lengkapi(c)); r.sesi[c.unit+' / '+c.store+' / '+periodLabel(c.period)]=1;
     var e=map[c.key], h=gabungCatatan(e, c, true), x={k:c.key, art:c.art, desc:c.desc||'', dari:c, lokal:e, hasil:h, lama:false};
@@ -2121,12 +2140,19 @@ function rencanaGabung(o, cur, foto, items){
     var sini={}, sana={}; e.log.forEach(function(z){ sini[z.id]=1; }); c.log.forEach(function(z){ sana[z.id]=1; });
     x.bSini=aktif(e).filter(function(z){ return !sana[z.id]; });
     x.bSana=aktif(c).filter(function(z){ return !sini[z.id]; });
-    /* Bila sebagian isi berkas sudah pernah masuk, ini kiriman susulan: cukup tambahkan yang baru. */
-    var susulan=c.log.some(function(z){ return sini[z.id]; });
-    if(x.bSini.length && x.bSana.length && !susulan){
-      x.lama=x.bSana.concat(x.bSini).some(function(z){ return z.lama; });
-      /* cadangan versi lama dari petugas yang sama berisi jumlah akhir, bukan tambahan */
-      x.pilih = (x.lama && siapa(x.bSini)===siapa(x.bSana)) ? ((c.at||'')>=(e.at||'')?'berkas':'perangkat') : 'jumlah';
+    /* Ditambahkan tanpa bertanya hanya bila jelas kiriman susulan: penulisnya sudah punya hitungan
+       yang sama-sama berlaku di kedua sisi, dan tidak ada koreksi yang berbeda. Selain itu ditanyakan. */
+    var kenal={}, beda=false, em={}; e.log.forEach(function(z){ em[z.id]=z; });
+    c.log.forEach(function(z){ var y=em[z.id]; if(!y) return;
+      if(!y.x && !z.x){ if(z.by) kenal[z.by]=1; }
+      else if(y.x && (!z.x || z.x.at!==y.x.at)) beda=true; });
+    var susulan=!beda && x.bSana.every(function(z){ return !z.lama && kenal[z.by]; });
+    x.lama=x.bSana.concat(x.bSini).some(function(z){ return z.lama; });
+    if((x.bSini.length && x.bSana.length && !susulan) || (h.n===0 && e.n>0 && c.n>0)){
+      var ts={}; aktif(c).forEach(function(z){ if(z.by) ts[z.by]=1; });
+      x.ada=e.qty; x.berkas=c.qty; x.pilih='';
+      if(x.bSini.some(function(z){ return ts[z.by]; }) && x.bSini.some(function(z){ return !ts[z.by]; })){
+        x.ganti=terapkan(e, c, 'ganti').qty; x.tetap=siapa(x.bSini.filter(function(z){ return !ts[z.by]; })); }
       r.ganda.push(x);
     }
     else if(h.qty!==hitungUlang(e).qty || h.n!==e.n || (h.note||'')!==(e.note||'') || h.log.length!==e.log.length) r.tambah.push(x);
@@ -2134,15 +2160,34 @@ function rencanaGabung(o, cur, foto, items){
   });
   foto.forEach(function(p){ pk[p.key]=1; });
   (o.photos||[]).forEach(function(p){ if(pk[p.key]) r.fotoSama++; else r.foto.push(p); });
+  r.asal=o;
+  r.tanda=JSON.stringify([r.baru,r.tambah,r.sama,r.ganda].map(function(g){ return g.map(function(x){
+    return [x.k, x.lokal?x.lokal.log.map(function(z){ return z.id+(z.x?'x':''); }):0, x.lokal?x.lokal.note||'':'']; }); }));
   /* daftar item dari berkas hanya dipakai bila belum ada; tidak pernah menimpa */
   var ik={}, nm={}; items.forEach(function(m){ ik[m.key]=1; });
-  (o.items||[]).concat((o.masters||[]).map(function(m){ var x=pisahMaster(m); if(x.qty) r.qty.push(x.qty); return x.item; }))
+  (o.items||[]).concat((o.masters||[]).map(function(m){ var x=pisahMaster(m); if(x.qty) r.qty=r.qty.concat(x.qty); return x.item; }))
     .forEach(function(m){ if(!ik[m.key]) r.items.push(m); });
   var punya={}; items.concat(r.items).forEach(function(m){ punya[m.unit+'|'+m.period]=1; });
   r.tanpa={}; (o.counts||[]).forEach(function(c){ if(!punya[c.unit+'|'+c.period]) r.tanpa[c.unit+' '+periodLabel(c.period)]=1; });
   items.concat(r.items).forEach(function(m){ m.items.forEach(function(i){ nm[i.art]=i.desc; }); });
   r.ganda.forEach(function(x){ x.desc=x.desc||nm[x.art]||''; });
   return r;
+}
+/* Hasil penggabungan satu item menurut pilihan. Dipakai untuk pratinjau dan untuk penulisan,
+   sehingga angka yang tampil pada pilihan pasti sama dengan yang tersimpan.
+   jumlah = seluruh entri; berkas = persis jumlah pada berkas; ganti = hitungan orang yang ada
+   pada berkas diganti, hitungan orang lain di perangkat tetap. */
+function terapkan(e, c, pilih){
+  if(pilih==='perangkat' && e) return e;
+  var h=gabungCatatan(e, c, true); if(!e || !pilih || pilih==='jumlah') return h;
+  var sana={}, orang={}, kini=new Date().toISOString();
+  c.log.forEach(function(z){ sana[z.id]=1; if(!z.x && z.by) orang[z.by]=1; });
+  h.log.forEach(function(z){ if(!z.x && !sana[z.id] && (pilih==='berkas' || orang[z.by])) z.x={at:kini, by:'diganti saat penggabungan'}; });
+  hitungUlang(h);
+  var kurang=bulat(c.qty-h.qty);
+  if(pilih==='berkas' && (kurang || (c.n>0 && !h.n)))        /* entri yang pernah dibatalkan di sini dipakai lagi */
+    h.log.push({id:idBaru(), v:kurang, at:kini, by:siapa(aktif(c))});
+  return hitungUlang(h);
 }
 function jml(es){ return bulat(es.reduce(function(a,e){ return a+e.v; },0)); }
 function siapa(es){ var n={}; es.forEach(function(e){ n[e.by||'tanpa nama']=1; }); return Object.keys(n).join(', '); }
@@ -2160,17 +2205,17 @@ function rencanaHtml(r){
   if(r.ganda.length){
     h+='<div class="warn" style="margin-top:8px"><b>Item berikut dihitung di dua tempat. Tentukan angka yang dipakai.</b> Bila barangnya memang berada di dua lokasi, jumlahkan. '+
       'Bila barang yang sama terhitung dua kali, pilih salah satu.</div>'+
-      '<label>Ubah pilihan untuk semua item</label><select onchange="pilihSemua(this.value)"><option value="">(per item)</option><option value="jumlah">Jumlahkan semua</option>'+
+      '<label>Pilihan untuk semua item</label><select onchange="pilihSemua(this.value)"><option value="">(tentukan per item)</option><option value="jumlah">Jumlahkan semua</option>'+
       '<option value="perangkat">Pakai angka perangkat ini</option><option value="berkas">Pakai angka dari berkas</option></select>'+
       '<div style="overflow-x:auto"><table style="margin-top:8px"><tr><th>Item</th><th>Di perangkat ini</th><th>Dari berkas</th><th>Yang dipakai</th></tr>'+
       r.ganda.map(function(x,k){
-        var a=jml(x.bSini), b=jml(x.bSana);
-        function op(v,t){ return '<option value="'+v+'"'+(x.pilih===v?' selected':'')+'>'+t+'</option>'; }
-        return '<tr><td>'+esc(x.art)+'<br>'+esc(x.desc)+'<br><span class="meta">'+esc(x.dari.store)+'</span></td><td>'+fmt(a)+'<br><span class="meta">'+esc(siapa(x.bSini))+'</span></td>'+
-          '<td>'+fmt(b)+'<br><span class="meta">'+esc(siapa(x.bSana))+'</span></td><td><select class="plh" onchange="RENCANA.ganda['+k+'].pilih=this.value">'+
-          op('jumlah','Jumlahkan: '+fmt(x.hasil.qty))+op('perangkat','Perangkat ini: '+fmt(a))+op('berkas','Berkas: '+fmt(b))+'</select>'+
-          (a===b?'<b style="color:#b3401a">angka sama persis</b>':'')+
-          (x.lama?'<br><b style="color:#b3401a">cadangan versi lama, periksa</b>':'')+'</td></tr>'; }).join('')+'</table></div>'+
+        function op(v,t){ return '<option value="'+v+'">'+t+'</option>'; }
+        return '<tr><td>'+esc(x.art)+'<br>'+esc(x.desc)+'<br><span class="meta">'+esc(x.dari.store)+'</span></td><td>'+fmt(x.ada)+'<br><span class="meta">'+esc(siapa(aktif(x.lokal)))+'</span></td>'+
+          '<td>'+fmt(x.berkas)+'<br><span class="meta">'+esc(siapa(aktif(x.dari)))+'</span></td><td><select class="plh" onchange="RENCANA.ganda['+k+'].pilih=this.value">'+
+          op('','Pilih…')+op('jumlah','Jumlahkan: '+fmt(x.hasil.qty))+op('perangkat','Perangkat ini: '+fmt(x.ada))+op('berkas','Berkas: '+fmt(x.berkas))+
+          (x.ganti!==undefined ? op('ganti','Berkas, ditambah hitungan '+esc(x.tetap)+': '+fmt(x.ganti)) : '')+'</select>'+
+          (x.ada===x.berkas?'<b style="color:#b3401a">angka sama persis</b>':'')+
+          (x.lama?'<br><b style="color:#b3401a">dari versi lama: angka berkas biasanya sudah jumlah akhir</b>':'')+'</td></tr>'; }).join('')+'</table></div>'+
       '<button class="btn" onclick="jalankanGabung()">Gabungkan sesuai pilihan di atas</button>';
   } else h+='<button class="btn" onclick="jalankanGabung()">Gabungkan</button>';
   return h+'<button class="btn btn2" onclick="RENCANA=null;document.getElementById(\'resResult\').innerHTML=\'\'">Batal</button>';
@@ -2183,30 +2228,35 @@ function pilihSemua(v){
 /* Ditulis dalam satu transaksi: seluruhnya masuk, atau tidak sama sekali. */
 function jalankanGabung(){
   var r=RENCANA, box=document.getElementById('resResult'); if(!r) return;
+  var kosong=r.ganda.filter(function(x){ return !x.pilih; }).length;
+  if(kosong){ alert('Tentukan dulu angka yang dipakai untuk '+kosong+' item yang dihitung di dua tempat.'); return; }
   RENCANA=null;
-  var pakai=r.baru.concat(r.tambah, r.ganda.filter(function(x){ return x.pilih!=='perangkat'; })), kini=new Date().toISOString();
+  var pakai=r.baru.concat(r.tambah, r.ganda.filter(function(x){ return x.pilih!=='perangkat'; }));
   function banyak(v){ return r.ganda.filter(function(x){ return x.pilih===v; }).length; }
-  tulis(['counts','photos','meta'], function(t){
+  /* Bila isi perangkat berubah sejak berkas diperiksa, periksa ulang lebih dulu. */
+  return antrean.then(function(){ return Promise.all([all('counts'), all('photos'), semuaItem()]); }).then(function(x){
+    var b=rencanaGabung(r.asal, x[0], x[1], x[2]);
+    if(b.tanda!==r.tanda){ RENCANA=b; box.innerHTML='<div class="warn"><b>Isi perangkat berubah setelah berkas diperiksa.</b> Berikut hasil pemeriksaan terbaru.</div>'+rencanaHtml(b); return; }
+    return tulisGabung(r, pakai, banyak, box);
+  }).catch(function(e){ box.innerHTML='<div class="err"><b>Penggabungan gagal, tidak ada data yang berubah</b> ('+esc(e.message||e.name||e)+').</div>'; });
+}
+function tulisGabung(r, pakai, banyak, box){
+  return tulis(['counts','photos','meta'], function(t){
     var st=t.objectStore('counts');
-    pakai.forEach(function(x){ var q=st.get(x.k); q.onsuccess=function(){
-      var h=gabungCatatan(q.result, x.dari, true);
-      if(x.pilih==='berkas'){                  /* hitungan perangkat digantikan, jejaknya tetap ada */
-        var ganti={}; x.bSini.forEach(function(z){ ganti[z.id]=1; });
-        h.log.forEach(function(z){ if(ganti[z.id] && !z.x) z.x={at:kini, by:'diganti saat penggabungan'}; }); hitungUlang(h);
-      }
-      st.put(h); }; });
+    pakai.forEach(function(x){ var q=st.get(x.k); q.onsuccess=function(){ st.put(terapkan(q.result?lengkapi(q.result):null, x.dari, x.pilih)); }; });
     r.foto.forEach(function(p){ t.objectStore('photos').put(p); });
     r.items.forEach(function(m){ t.objectStore('meta').put(m); });
     r.qty.forEach(function(q){ var g=t.objectStore('meta').get(q.key); g.onsuccess=function(){ if(!g.result) t.objectStore('meta').put(q); }; });
   }).then(function(){
     box.innerHTML='<div class="ok"><b>Selesai digabungkan.</b><br>Item baru: <b>'+r.baru.length+'</b><br>Item bertambah atau dikoreksi: <b>'+r.tambah.length+
       '</b><br>Item sudah pernah masuk, tidak dijumlahkan lagi: <b>'+r.sama.length+'</b><br>Item dihitung di dua tempat: <b>'+r.ganda.length+'</b>'+
-      (r.ganda.length?' ('+banyak('jumlah')+' dijumlahkan, '+banyak('perangkat')+' memakai angka perangkat ini, '+banyak('berkas')+' memakai angka berkas)':'')+'<br>Foto baru: <b>'+r.foto.length+'</b></div>'+
+      (r.ganda.length?' ('+banyak('jumlah')+' dijumlahkan, '+banyak('perangkat')+' memakai angka perangkat ini, '+banyak('berkas')+' memakai angka berkas'+(banyak('ganti')?', '+banyak('ganti')+' berkas ditambah hitungan orang lain':'')+')':'')+'<br>Foto baru: <b>'+r.foto.length+'</b></div>'+
       (r.ganda.length?'<div class="note" style="margin-top:6px">Untuk memeriksa atau membatalkan salah satu hitungan, buka item tersebut lalu tekan <b>riwayat</b>: '+
         r.ganda.map(function(x){ return esc(x.art); }).join(', ')+'</div>':'');
-    if(S.unit) loadCounts().then(renderList);
+    tulisKe++;
     refreshStorage();
-  }).catch(function(e){ box.innerHTML='<div class="err"><b>Penggabungan gagal, tidak ada data yang berubah</b> ('+esc(e.message||e.name||e)+').</div>'; });
+    if(S.unit) return loadCounts().then(renderList);
+  });
 }
 function refreshStorage(){
   var box=document.getElementById('storageBox');
@@ -2232,7 +2282,7 @@ function wipeSession(){
     r[1].forEach(function(p){ if(p.unit===S.unit&&p.store===S.store&&p.period===S.period) jobs.push(del('photos', p.key)); });
     jobs.push(del('meta', sigKey()));
     return Promise.all(jobs);
-  }).then(function(){ S.counts={}; S.photos={}; refreshStorage(); alert('Data sesi telah dihapus.'); });
+  }).then(function(){ S.counts={}; S.pasti={}; S.photos={}; refreshStorage(); alert('Data sesi telah dihapus.'); });
 }
 
 /* =====================================================================
