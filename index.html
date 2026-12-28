@@ -825,8 +825,18 @@ function refreshLastSession(){
 }
 /* Sesi dilanjutkan dengan periode yang sama seperti saat dimulai, walaupun daftar
    item bulan baru sudah terunduh. */
+var sedangLanjut=null;                        /* ketukan kedua selagi sesi dibuka diabaikan */
 function resumeLast(){
-  get('meta','lastSession').then(function(ls){
+  if(sedangLanjut) return sedangLanjut;
+  function selesai(){ sedangLanjut=null; }
+  sedangLanjut=lanjutkan(); sedangLanjut.then(selesai, function(e){ selesai();
+    /* sambungan ke penyimpanan terputus selagi app di latar belakang */
+    if(e && e.name==='InvalidStateError') return dbOpen().then(lanjutkan);
+    throw e; }).catch(function(e){ galat('Sesi gagal dibuka ('+(e.message||e.name||e)+'). Tutup dan buka kembali aplikasi, hitungan tetap tersimpan.', true); });
+  return sedangLanjut;
+}
+function lanjutkan(){
+  return get('meta','lastSession').then(function(ls){
     if(!ls) return openPick();
     return get('meta', kItem(ls.unit, ls.period)).then(function(m){
       if(!m){ alert('Daftar item '+ls.unit+' periode '+periodLabel(ls.period)+' tidak ada lagi di perangkat ini.'); return openPick(); }
@@ -1214,7 +1224,12 @@ function ubahCatatan(art, ubah, pesanGagal){
   var x={key:ck(art), dasar:catatanBaru(art), ubah:ubah};
   function selesai(){ tunda.splice(tunda.indexOf(x),1); return ck(art)===x.key; }     /* false = sesi sudah berganti */
   tunda.push(x); tampilkan(art);
-  antrean=antrean.then(function(){ return simpanPerubahan(x.dasar, ubah); }).then(function(h){
+  antrean=antrean.then(function(){
+    var lambat=setTimeout(function(){ galat(pesanGagal+' belum selesai disimpan oleh perangkat. Tunggu sebentar. Bila pesan ini muncul lagi, '+
+      'catat angkanya, tutup dan buka kembali aplikasi, lalu periksa jumlahnya.', true); }, 10000);
+    function henti(){ clearTimeout(lambat); }
+    var p=simpanPerubahan(x.dasar, ubah); p.then(henti, henti); return p;
+  }).then(function(h){
     tulisKe++;
     if(!selesai()) return;
     var lama=S.pasti[art], ada={}; h.log.forEach(function(e){ ada[e.id]=1; });
@@ -1554,7 +1569,7 @@ function exportJson(){
      'BACKUP_'+S.unit+'_'+safe(S.store)+'_'+S.period+'.json');
 }
 function exportAllJson(){
-  Promise.all([all('counts'), all('photos'), semuaItem(), metaAwalan('qty|')]).then(function(r){
+  antrean.then(function(){ return Promise.all([all('counts'), all('photos'), semuaItem(), metaAwalan('qty|')]); }).then(function(r){
     var obj={type:'SO_PLATARAN_ALL', v:2, counts:r[0], photos:r[1], items:r[2], qty:r[3]};
     dl(new Blob([JSON.stringify(obj)],{type:'application/json'}), 'BACKUP_SEMUA_'+new Date().toISOString().slice(0,10)+'.json');
   });
@@ -2276,7 +2291,7 @@ function refreshStorage(){
 function wipeSession(){
   if(!S.unit){ alert('Tidak terdapat sesi aktif.'); return; }
   if(!confirm('Hapus SEMUA hasil hitung & foto untuk '+S.unit+' / '+S.store+' periode '+S.period+'? Tidak bisa dibatalkan.')) return;
-  Promise.all([all('counts'), all('photos')]).then(function(r){
+  antrean.then(function(){ return Promise.all([all('counts'), all('photos')]); }).then(function(r){
     var jobs=[];
     r[0].forEach(function(c){ if(c.unit===S.unit&&c.store===S.store&&c.period===S.period) jobs.push(del('counts', c.key)); });
     r[1].forEach(function(p){ if(p.unit===S.unit&&p.store===S.store&&p.period===S.period) jobs.push(del('photos', p.key)); });
