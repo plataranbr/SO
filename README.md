@@ -27,7 +27,7 @@ Webapp stock opname untuk dipakai di lapangan (HP), berjalan penuh tanpa interne
    Periode terbaca otomatis dari isi file `.txt`. File `.csv` VHP cloud **tidak memuat tanggal**,
    sehingga periode harus dipilih manual dan akan dimintakan konfirmasi.
 2. Daftar item langsung dikirim ke server. Tunggu sampai tertulis **Sudah bisa dimuat di HP** (biasanya beberapa menit).
-   Bila isinya janggal (unit baru, periode mundur, item jauh berkurang, isi mirip unit lain, atau unit dan periode itu
+   Bila isinya janggal (unit baru, periode mundur, item berkurang banyak, store hilang, kemungkinan salah unit, atau unit dan periode itu
    sudah pernah dikirim), app bertanya dulu sebelum mengirim.
 3. Periksa tabel hasil parsing di bawahnya (jumlah item per kategori dan per store).
 4. Untuk memeriksa semua unit atau mengulang kiriman yang gagal: **Menu Cost Control → Kirim Daftar Item ke HP Petugas**.
@@ -45,7 +45,7 @@ Alurnya: app → Google Apps Script → GitHub. Kunci GitHub disimpan di Apps Sc
 
 **A. Kunci GitHub** (login sebagai pemilik repo)
 1. Klik foto profil → **Settings** → **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**.
-2. Token name: `SO kirim item`. Expiration: 1 tahun.
+2. Token name: `SO kirim item`. Expiration: **Custom**, pilih tanggal setahun lagi.
 3. Repository access: **Only select repositories** → pilih **SO** saja.
 4. Permissions → Repository permissions → **Contents**: **Read and write**. Yang lain dibiarkan.
 5. **Generate token**, lalu salin. Kunci hanya ditampilkan sekali.
@@ -54,8 +54,9 @@ Alurnya: app → Google Apps Script → GitHub. Kunci GitHub disimpan di Apps Sc
 1. Buka `script.google.com` → **New project**, beri nama `SO Kirim Item`.
 2. Hapus isi `Code.gs`, tempel seluruh isi `server/KirimItem.gs`, simpan.
 3. **Project Settings** (ikon roda gigi) → **Script Properties** → **Add script property** → Property `GITHUB_TOKEN`, Value kunci dari langkah A → **Save script properties**.
-4. Kembali ke **Editor**, pilih fungsi **siapkan** → **Run**, setujui izinnya. Di **Execution log** muncul `KODE KIRIM: …`.
-5. **Deploy → New deployment → Web app**. Execute as: **Me**. Who has access: **Anyone**. Deploy, lalu salin alamat yang diakhiri `/exec`.
+4. Kembali ke **Editor**, pilih fungsi **siapkan** → **Run**, setujui izinnya
+   (bila muncul *Google hasn't verified this app*: **Advanced → Go to SO Kirim Item**). Di **Execution log** muncul `KODE KIRIM: …`.
+5. **Deploy → New deployment → Web app**. Execute as: **Me**. Who has access: **Anyone** (bukan *Anyone with Google account*). Deploy, lalu salin alamat yang diakhiri `/exec`.
 
 **C. Laptop Cost Control**
 1. App → **Menu Cost Control → Kirim Daftar Item ke HP Petugas**.
@@ -63,7 +64,12 @@ Alurnya: app → Google Apps Script → GitHub. Kunci GitHub disimpan di Apps Sc
 3. Laptop Cost Control lain cukup mengulangi bagian C dengan alamat dan kode yang sama.
 
 Bila kunci GitHub kedaluwarsa: buat kunci baru (bagian A), lalu ganti nilai `GITHUB_TOKEN`. Tidak perlu deploy ulang.
+Sesudahnya tekan **Simpan dan Uji Sambungan** di app untuk memastikan kunci baru bisa menulis.
+
 Bila kode kirim bocor: jalankan fungsi **gantiKode**, lalu isi kode baru di laptop.
+
+Bila `KirimItem.gs` berubah: tempel kode baru, lalu **Deploy → Manage deployments → Edit → Version: New version**.
+Jangan **New deployment**, karena alamatnya ikut berganti.
 
 ## Menggabungkan hasil dan menghitung selisih (Cost Control)
 

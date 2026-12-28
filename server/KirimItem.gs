@@ -23,15 +23,18 @@ var BARIS_MAKS = 40000;
 
 /** Jalankan dari editor: memeriksa kunci GitHub dan membuat kode kirim. */
 function siapkan() {
-  var p = PropertiesService.getScriptProperties();
-  var r = github_('get', '/contents/master?ref=' + CABANG);
-  if (r.kode !== 200) throw new Error(pesanGithub_(r.kode));
-  /* Uji izin tulis tanpa mengubah isi repo: objek lepas ini tidak masuk ke cabang mana pun. */
-  r = github_('post', '/git/blobs', { content: 'uji izin tulis', encoding: 'utf-8' });
-  if (r.kode !== 201) throw new Error(pesanGithub_(r.kode));
+  var p = PropertiesService.getScriptProperties(), r = ujiKunci_();
+  if (r.salah) throw new Error(r.salah);
   if (!p.getProperty('KODE_KIRIM')) gantiKode();
   Logger.log('Kunci GitHub berfungsi' + (r.habis ? ', berlaku sampai ' + r.habis : '') + '.');
   Logger.log('KODE KIRIM: ' + p.getProperty('KODE_KIRIM'));
+}
+/** Membaca folder master, lalu menguji izin tulis tanpa mengubah isi repo:
+ *  objek lepas ini tidak masuk ke cabang mana pun. */
+function ujiKunci_() {
+  var r = github_('get', '/contents/master?ref=' + CABANG);
+  if (r.kode === 200) r = github_('post', '/git/blobs', { content: 'uji izin tulis', encoding: 'utf-8' });
+  return r.kode === 201 ? { habis: r.habis } : { salah: pesanGithub_(r) };
 }
 /** Jalankan bila kode kirim bocor atau laptop berganti tangan. Kode lama langsung mati. */
 function gantiKode() {
@@ -47,6 +50,7 @@ function doPost(e) {
   catch (x) { return jawab_({ ok: false, pesan: 'Layanan gagal memproses: ' + (x && x.message || x) }); }
 }
 function jawab_(o) {
+  o.layanan = 'so-kirim';          /* penanda supaya aplikasi mengenali layanan yang benar */
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
 
@@ -55,8 +59,8 @@ function kerjakan_(q) {
   if (!kode) return gagal_('Layanan belum disiapkan. Jalankan fungsi siapkan di Apps Script.');
   if (!q || String(q.kode || '') !== kode) return { ok: false, salahKode: true, pesan: 'Kode kirim salah.' };
   if (q.aksi === 'cek') {
-    var c = github_('get', '/contents/master?ref=' + CABANG);
-    return c.kode === 200 ? { ok: true, habis: c.habis } : gagal_(pesanGithub_(c.kode));
+    var c = ujiKunci_();
+    return c.salah ? gagal_(c.salah) : { ok: true, habis: c.habis };
   }
   if (q.aksi !== 'kirim') return gagal_('Permintaan tidak dikenali.');
 
@@ -94,58 +98,75 @@ function periksaIsi_(o, unit) {
 function teks_(s, min, maks) { return typeof s === 'string' && s.length >= min && s.length <= maks && !/[<\u0000-\u001f\u007f-\u009f]/.test(s); }
 function indeks_(n, min, maks) { return typeof n === 'number' && n % 1 === 0 && n >= min && n <= maks; }
 
+/** Berkas unit di repo saat ini: {kode, ada, sha, teks, habis}. */
+function baca_(jalur) {
+  var r = github_('get', jalur + '?ref=' + CABANG);
+  if (r.kode === 404) return { kode: 200, ada: false, sha: '', teks: '', habis: r.habis };
+  if (r.kode !== 200) return r;
+  var sha = r.isi.sha, habis = r.habis, b64 = r.isi.content;
+  if (!b64) {                      /* berkas di atas 1 MB tidak disertakan oleh jalur ini */
+    r = github_('get', '/git/blobs/' + sha);
+    if (r.kode !== 200) return r;
+    b64 = r.isi.content;
+  }
+  return { kode: 200, ada: true, sha: sha, habis: habis,
+           teks: Utilities.newBlob(Utilities.base64Decode(b64.replace(/\s/g, ''))).getDataAsString('UTF-8').trim() };
+}
 function simpan_(baru, q) {
   var jalur = '/contents/master/' + baru.unit + '.json', teks = JSON.stringify(baru);
-  var r = github_('get', jalur + '?ref=' + CABANG), lama = null, sha = '', teksLama = '';
-  if (r.kode === 200) {
-    sha = r.isi.sha;
-    var b64 = r.isi.content;
-    if (!b64) {                    /* berkas di atas 1 MB tidak disertakan oleh jalur ini */
-      var b = github_('get', '/git/blobs/' + sha);
-      if (b.kode !== 200) return gagal_(pesanGithub_(b.kode));
-      b64 = b.isi.content;
-    }
-    teksLama = Utilities.newBlob(Utilities.base64Decode(b64.replace(/\s/g, ''))).getDataAsString('UTF-8').trim();
-    try { lama = JSON.parse(teksLama); } catch (x) { lama = null; }
-  } else if (r.kode !== 404) return gagal_(pesanGithub_(r.kode));
+  var s = baca_(jalur), lama = null;
+  if (s.kode !== 200) return gagal_(pesanGithub_(s));
+  try { lama = JSON.parse(s.teks); } catch (x) {}
 
-  var hasil = { ok: true, unit: baru.unit, p: baru.p, n: baru.d.length, habis: r.habis };
-  if (teks === teksLama) { hasil.sama = true; return hasil; }
+  var hasil = { ok: true, unit: baru.unit, p: baru.p, n: baru.d.length, habis: s.habis };
+  if (teks === s.teks) { hasil.sama = true; return hasil; }
 
   /* Persetujuan hanya berlaku untuk isi server yang dilihat saat disetujui. */
-  var perlu = perbandingan_(baru, lama, sha);
-  if (perlu.alasan.length && !(q.paksa === true && String(q.sha || '') === sha)) {
-    perlu.ok = false; perlu.perluSetuju = true; perlu.sha = sha;
+  var perlu = perbandingan_(baru, lama, s.ada);
+  if (perlu.alasan.length && !(q.paksa === true && String(q.sha || '') === s.sha)) {
+    perlu.ok = false; perlu.perluSetuju = true; perlu.sha = s.sha;
     return perlu;
   }
   var kirim = { message: 'Daftar item ' + baru.unit + ' ' + baru.p + ' (' + baru.d.length + ' item)',
                 content: Utilities.base64Encode(teks, Utilities.Charset.UTF_8), branch: CABANG };
-  if (sha) kirim.sha = sha;
-  r = github_('put', jalur, kirim);
+  if (s.sha) kirim.sha = s.sha;
+  var r = github_('put', jalur, kirim);
   if (r.kode === 200 || r.kode === 201) return hasil;
-  if (r.kode === 409 || r.kode === 422) return gagal_('Berkas di server berubah saat dikirim. Tekan kirim sekali lagi.');
-  return gagal_(pesanGithub_(r.kode));
+  if (r.kode === -1 || r.kode >= 500) {     /* GitHub bisa saja sudah menyimpan walaupun jawabannya gagal */
+    var c = baca_(jalur);
+    if (c.kode === 200 && c.teks === teks) return hasil;
+    return { ok: false, takPasti: true, pesan: 'GitHub tidak memberi jawaban yang jelas.' };
+  }
+  if (r.kode === 409 || r.kode === 422) return gagal_('Berkas di server berubah saat dikirim, atau GitHub menolak perubahan ini' + rinci_(r) + '. Coba kirim sekali lagi.');
+  return gagal_(pesanGithub_(r));
 }
 
 /** Hal yang perlu ditanyakan dulu kepada pengirim. */
-function perbandingan_(baru, lama, sha) {
+function perbandingan_(baru, lama, ada) {
   var h = { alasan: [], n: baru.d.length };
-  if (!sha) { h.alasan.push('baru'); return h; }
+  if (!ada) { h.alasan.push('baru'); return h; }
   var isi = lama && (lama.d || lama.i);
   if (!Array.isArray(isi) || !isi.length) { h.alasan.push('rusak'); return h; }
   h.pLama = String(lama.p || ''); h.nLama = isi.length;
   if (h.pLama > baru.p) h.alasan.push('mundur');
   else if (h.pLama === baru.p) h.alasan.push('ganti');
-  if (h.n < 0.7 * h.nLama) h.alasan.push('sedikit');
+  if (h.n < 0.9 * h.nLama) h.alasan.push('sedikit');
+  /* Berkas SOH yang terpotong biasanya kehilangan store secara utuh. */
+  var st = {}, hilang = {};
+  baru.d.forEach(function (r) { st[rapi_(baru.st[r[4]])] = 1; });
+  isi.forEach(function (r) { var n = (lama.st || [])[r[4]]; if (n && !st[rapi_(n)]) hilang[n] = 1; });
+  h.hilang = Object.keys(hilang).sort().slice(0, 30);
+  if (h.hilang.length) h.alasan.push('store');
   /* Nomor artikel banyak yang sama antar unit, jadi yang dicocokkan nomor beserta namanya. */
-  var ada = {}, cocok = 0;
-  baru.d.forEach(function (r) { ada[r[0] + '|' + r[1].trim()] = 1; });
-  isi.forEach(function (r) { if (ada[r[0] + '|' + String(r[1]).trim()]) cocok++; });
+  var punya = {}, cocok = 0;
+  baru.d.forEach(function (r) { punya[r[0] + '|' + r[1].trim()] = 1; });
+  isi.forEach(function (r) { if (punya[r[0] + '|' + String(r[1]).trim()]) cocok++; });
   h.cocok = Math.round(100 * cocok / isi.length);
   if (h.cocok < 60) h.alasan.push('beda');
   return h;
 }
 
+function rapi_(s) { return String(s).trim().toLowerCase(); }
 function gagal_(pesan) { return { ok: false, pesan: pesan }; }
 
 function github_(metode, jalur, isi) {
@@ -162,10 +183,12 @@ function github_(metode, jalur, isi) {
   var o = null; try { o = JSON.parse(r.getContentText()); } catch (x) {}
   return { kode: r.getResponseCode(), isi: o, habis: habis };
 }
-function pesanGithub_(kode) {
+function rinci_(r) { var t = r.isi && r.isi.message; return t ? ' (' + String(t).substring(0, 120) + ')' : ''; }
+function pesanGithub_(r) {
+  var kode = r.kode;
   if (kode === 0) return 'Kunci GitHub belum diisi di Script Properties (GITHUB_TOKEN).';
   if (kode === 401) return 'Kunci GitHub salah atau sudah kedaluwarsa. Buat kunci baru, lalu ganti isi GITHUB_TOKEN di Script Properties.';
+  if (kode === 429 || (kode === 403 && /rate limit/i.test(rinci_(r)))) return 'GitHub sedang membatasi permintaan. Coba lagi beberapa menit lagi.';
   if (kode === 403 || kode === 404) return 'Kunci GitHub tidak boleh menulis ke repo SO. Periksa: repo SO dipilih, dan izin Contents bernilai Read and write.';
-  if (kode === 429) return 'GitHub sedang membatasi permintaan. Coba lagi beberapa menit lagi.';
-  return 'GitHub tidak menjawab dengan benar (' + kode + '). Kirim sekali lagi, aman diulang.';
+  return 'GitHub tidak menjawab dengan benar (' + kode + '). Coba lagi beberapa menit lagi.';
 }
