@@ -37,7 +37,7 @@ Webapp stock opname untuk dipakai di lapangan (HP), berjalan penuh tanpa interne
 1. Pakai perangkat yang sudah memproses SOH (atau memuat berkas QTY) unit dan periode tersebut.
 2. **Cadangkan, Pulihkan, dan Gabungkan Data** → pilih berkas `.json` dari petugas → **Periksa Berkas**.
    Layar menunjukkan item baru, item yang sudah pernah masuk, dan item yang dihitung dua orang.
-3. Setujui penggabungan. Berkas yang sama boleh diproses berulang kali; angkanya tidak berlipat.
+3. Untuk item yang dihitung dua orang, pilih: jumlahkan, pakai angka perangkat, atau pakai angka berkas. Lalu setujui penggabungan. Berkas yang sama boleh diproses berulang kali; angkanya tidak berlipat.
 4. **Mulai Perhitungan** → pilih unit dan store → **Selesai dan Laporan** → **Unduh Berkas Excel**.
    Kolom `Qty Sistem` dan `Selisih` terisi di sini.
 
@@ -84,7 +84,7 @@ Kolom A–H tidak boleh berubah karena dibaca oleh makro:
 
 `ArtNo | Description | Unit | Qty Fisik | Price | Amount | Catatan | Ada Foto (Y/N)`
 
-Kolom tambahan setelahnya: `Store | Qty Sistem | Selisih | Terdaftar di Store | Status | Unit | Periode |
+Kolom tambahan setelahnya: `Store | Qty Sistem | Selisih | Terdaftar di Store | Status | Kode Unit | Periode |
 Petugas | Hitung Pertama | Hitung Terakhir | Riwayat Input`.
 
 `Qty Sistem` dan `Selisih` **kosong** pada Excel dari HP petugas, dan terisi pada Excel dari perangkat Cost Control.
